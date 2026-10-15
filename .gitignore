@@ -158,6 +158,10 @@ cython_debug/
 .vscode/
 
 # Project Specific
+*.db
+*.sqlite
+*.sqlite3
+node_modules/
 backend/.env
 backend/__pycache__/
 backend/.uploads/
