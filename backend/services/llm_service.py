@@ -64,6 +64,9 @@ class LLMService:
             
             for attempt in range(max_retries + 1):
                 try:
+                    import time as _time  # TIMING-TEMP
+                    _ts = _time.perf_counter()  # TIMING-TEMP
+                    logging.warning(f"TIMING-TEMP llm | attempt {attempt+1} sending, parts={len(parts)}, images={len(images) if images else 0}")  # TIMING-TEMP
                     if _USE_NEW_SDK:
                         config = genai_types.GenerateContentConfig(
                             response_mime_type="application/json"
@@ -73,6 +76,7 @@ class LLMService:
                             contents=parts,
                             config=config
                         )
+                        logging.warning(f"TIMING-TEMP llm | attempt {attempt+1} Gemini returned in {_time.perf_counter()-_ts:.2f}s")  # TIMING-TEMP
                         return response.text
                     else:
                         response = self.model.generate_content(

@@ -26,12 +26,17 @@ llm_service = LLMService()
 # In-memory dictionary to track request timestamps for spam prevention
 _request_timestamps = {}
 
+def _tlog(t0, step):  # TIMING-TEMP
+    logging.warning(f"TIMING-TEMP generate | {step:<28} | +{time.perf_counter() - t0:7.2f}s since request start")  # TIMING-TEMP
+
 @router.post("/generate")
 async def generate_exam(request: GenerateRequest, background_tasks: BackgroundTasks, db: Session = Depends(get_db),
                          current_user: models.User = Depends(get_current_user_optional)):
     """
     Single-phase AI generation with dynamic sections and strict counts.
     """
+    _t0 = time.perf_counter()  # TIMING-TEMP
+    _tlog(_t0, "request_received(deps resolved)")  # TIMING-TEMP
     # ── 0. Prevent Request Spam (5-second cooldown) ───────────────────────────
     current_time = time.time()
     last_time = _request_timestamps.get(request.session_id, 0)
@@ -69,14 +74,19 @@ async def generate_exam(request: GenerateRequest, background_tasks: BackgroundTa
             except Exception:
                 pass
 
+    _tlog(_t0, "cache_check_done")  # TIMING-TEMP
     # ── 3. Extract text & images ──────────────────────────────────────────────
     full_text, images = OCRService.process_session_files(request.session_id)
+    _tlog(_t0, f"ocr_done chars={len(full_text)} imgs={len(images)}")  # TIMING-TEMP
 
     if not full_text and not images:
         raise HTTPException(status_code=400, detail="The file is empty or cannot be read.")
 
-    if full_text:
-        vector_store.store_document(request.session_id, full_text)
+    import os as _os  # TIMING-TEMP
+    _embed_always = _os.environ.get("EMBED_ALWAYS") == "1"  # TIMING-TEMP
+    if _embed_always and full_text:  # TIMING-TEMP
+        vector_store.store_document(request.session_id, full_text)  # TIMING-TEMP
+    _tlog(_t0, "vector_store_store_done")  # TIMING-TEMP
 
     # ── 4. Build context ──────────────────────────────────────────────────────
     context_text = ""
@@ -85,10 +95,13 @@ async def generate_exam(request: GenerateRequest, background_tasks: BackgroundTa
             context_text = full_text
             logging.info("Using full text for generation context")
         else:
+            if not _embed_always:  # TIMING-TEMP
+                vector_store.store_document(request.session_id, full_text)
             query = f"Key concepts and topics for exam questions about {request.topic or 'the content'}"
             context_chunks = vector_store.query(request.session_id, query, n_results=15)
             context_text = "\n".join(context_chunks)
             logging.info("Using RAG context (15 chunks) for generation")
+    _tlog(_t0, f"context_built ctx_chars={len(context_text)}")  # TIMING-TEMP
 
     # ── 5. MOCK MODE ──────────────────────────────────────────────────────────
     if llm_service.mock_mode:
@@ -116,11 +129,13 @@ async def generate_exam(request: GenerateRequest, background_tasks: BackgroundTa
             avoid_questions=request.avoid_questions,
         )
 
+        _tlog(_t0, f"llm_call_START prompt_chars={len(gen_prompt)}")  # TIMING-TEMP
         response_json = await llm_service.generate_response(
             gen_prompt,
             PromptTemplates.SYSTEM_PROMPT,
             images=images if images else None
         )
+        _tlog(_t0, f"llm_call_END resp_chars={len(response_json) if isinstance(response_json, str) else -1}")  # TIMING-TEMP
 
         # Handle structured errors
         if isinstance(response_json, str) and '"error":' in response_json:
@@ -137,6 +152,7 @@ async def generate_exam(request: GenerateRequest, background_tasks: BackgroundTa
         if not questions:
             raise HTTPException(status_code=503, detail="Generation temporarily unavailable. Please try again in a few seconds.")
 
+        _tlog(_t0, f"json_parsed n={len(questions)}")  # TIMING-TEMP
         # ── 7. Strict Mapping and Selection (Guarantee EXACT counts) ──────────
         final_questions = []
         seen_questions = []
@@ -189,6 +205,7 @@ async def generate_exam(request: GenerateRequest, background_tasks: BackgroundTa
         if not final_questions:
             raise HTTPException(status_code=503, detail="Generation failed to produce valid questions.")
 
+        _tlog(_t0, "validate_dedupe_done")  # TIMING-TEMP
         # ── 8. Save to DB ─────────────────────────────────────────────────────
         final_subject = request.topic if request.topic and len(request.topic) < 60 and "file" not in request.topic.lower() else "General"
         
@@ -222,6 +239,7 @@ async def generate_exam(request: GenerateRequest, background_tasks: BackgroundTa
             logging.error(f"Database save error: {e}")
             new_exam_id = None
 
+        _tlog(_t0, "db_save_done -> returning")  # TIMING-TEMP
         background_tasks.add_task(AnalyticsService.send_event, request.ga_client_id,
                                    "exam_generated", {"exam_id": new_exam_id})
         return {
