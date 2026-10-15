@@ -6,6 +6,26 @@ from fpdf import FPDF
 import logging
 from datetime import datetime
 
+_PDF_SAFE_REPLACEMENTS = {
+    "–": "-", "—": "-",        # en dash, em dash
+    "‘": "'", "’": "'",        # curly single quotes
+    "“": '"', "”": '"',        # curly double quotes
+    "…": "...", "•": "*",      # ellipsis, bullet
+    " ": " ", "×": "x",        # non-breaking space, multiplication sign
+    "−": "-", "→": "->",       # minus sign, right arrow
+}
+
+def _pdf_safe(text) -> str:
+    """The fpdf in use only supports latin-1: map common typographic characters to ASCII
+    equivalents, then replace anything still unencodable with '?' so output() can't raise."""
+    if text is None:
+        return ""
+    if not isinstance(text, str):
+        text = str(text)
+    for char, replacement in _PDF_SAFE_REPLACEMENTS.items():
+        text = text.replace(char, replacement)
+    return text.encode("latin-1", "replace").decode("latin-1")
+
 class ExportService:
     def __init__(self):
 
@@ -268,14 +288,14 @@ class ExportService:
             
             effective_width = pdf.w - pdf.l_margin - pdf.r_margin - 2 # 2mm safety margin
             pdf.set_font("Arial", 'B', 20)
-            pdf.cell(effective_width, 10, exam_title.upper(), ln=True, align='C')
+            pdf.cell(effective_width, 10, _pdf_safe(exam_title.upper()), ln=True, align='C')
             
             pdf.set_font("Arial", 'B', 12)
             if branding and branding.uni:
-                pdf.cell(effective_width, 8, branding.uni, ln=True, align='C')
+                pdf.cell(effective_width, 8, _pdf_safe(branding.uni), ln=True, align='C')
                 if branding.dept:
                     pdf.set_font("Arial", '', 10)
-                    pdf.cell(effective_width, 6, branding.dept, ln=True, align='C')
+                    pdf.cell(effective_width, 6, _pdf_safe(branding.dept), ln=True, align='C')
             
             pdf.ln(5)
             
@@ -319,8 +339,8 @@ class ExportService:
                 pdf.ln(4)
 
             pdf.set_font("Arial", 'B', 10)
-            pdf.cell(effective_width, 8, f"Subject: {subject} | Time: {time_limit}", ln=True, align='C')
-            pdf.cell(effective_width, 8, f"Total Marks: {total_marks} | Passing Marks: {passing_marks} ({passing_percentage}%)", ln=True, align='C')
+            pdf.cell(effective_width, 8, _pdf_safe(f"Subject: {subject} | Time: {time_limit}"), ln=True, align='C')
+            pdf.cell(effective_width, 8, _pdf_safe(f"Total Marks: {total_marks} | Passing Marks: {passing_marks} ({passing_percentage}%)"), ln=True, align='C')
             
             pdf.ln(2)
             pdf.line(10, pdf.get_y(), 200, pdf.get_y())
@@ -350,7 +370,7 @@ class ExportService:
         replacements = {'→': '->', '←': '<-', '•': '*', '—': '-', '–': '-', '“': '"', '”': '"', '‘': "'", '’': "'", '≥': '>=', '≤': '<=', '≠': '!=', '±': '+/-'}
         for char, replacement in replacements.items():
             text = text.replace(char, replacement)
-        return text.encode('latin-1', 'replace').decode('latin-1')
+        return _pdf_safe(text)
 
     def _write_pdf_question_paper(self, pdf, questions, effective_width, include_answers, mcq_marks, short_marks, long_marks, student_info=None):
         mcqs = [q for q in questions if q['type'].lower() == 'mcq']
@@ -363,7 +383,7 @@ class ExportService:
 
         if mcqs:
             pdf.set_font("Arial", 'B', 12)
-            pdf.cell(0, 10, f"SECTION A: Multiple Choice Questions ({len(mcqs)} x {mcq_marks} = {len(mcqs)*mcq_marks} marks)", ln=True)
+            pdf.cell(0, 10, _pdf_safe(f"SECTION A: Multiple Choice Questions ({len(mcqs)} x {mcq_marks} = {len(mcqs)*mcq_marks} marks)"), ln=True)
             pdf.set_font("Arial", 'I', 10)
             pdf.cell(0, 8, "Instruction: Attempt all questions. Choose the correct option.", ln=True)
             pdf.ln(2)
@@ -409,7 +429,7 @@ class ExportService:
         ]:
             if qs:
                 pdf.set_font("Arial", 'B', 12)
-                pdf.cell(0, 10, f"{section_title} ({len(qs)} x {marks} = {len(qs)*marks} marks)", ln=True)
+                pdf.cell(0, 10, _pdf_safe(f"{section_title} ({len(qs)} x {marks} = {len(qs)*marks} marks)"), ln=True)
                 pdf.set_font("Arial", 'I', 10)
                 pdf.cell(0, 8, instr, ln=True)
                 pdf.ln(2)
@@ -455,7 +475,7 @@ class PDFWithWatermark(FPDF):
             self.set_font('helvetica', 'B', 50)
             self.set_text_color(220, 220, 220) # Light grey
             with self.rotation(45, 105, 148):
-                self.text(40, 190, self.watermark_text)
+                self.text(40, 190, _pdf_safe(self.watermark_text))
             self.set_text_color(0, 0, 0)
         
         if self.watermark_logo and os.path.exists(self.watermark_logo):

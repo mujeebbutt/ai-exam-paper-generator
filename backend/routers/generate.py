@@ -61,6 +61,7 @@ async def generate_exam(request: GenerateRequest, background_tasks: BackgroundTa
                 req_sections = [s.dict() for s in request.sections]
                 if str(cached_sections) == str(req_sections):
                     logging.info("CACHE HIT: Returning previously generated exam for this session.")
+                    logging.warning(f"TIMING-TEMP cache | HIT -> returning cached exam_id={existing_exam.id} session={request.session_id} (NO OCR, NO LLM)")  # TIMING-TEMP
                     background_tasks.add_task(AnalyticsService.send_event, request.ga_client_id,
                                                "exam_generated", {"exam_id": existing_exam.id})
                     return {
@@ -75,6 +76,7 @@ async def generate_exam(request: GenerateRequest, background_tasks: BackgroundTa
                 pass
 
     _tlog(_t0, "cache_check_done")  # TIMING-TEMP
+    logging.warning(f"TIMING-TEMP cache | MISS (force_regenerate={request.force_regenerate}) session={request.session_id}")  # TIMING-TEMP
     # ── 3. Extract text & images ──────────────────────────────────────────────
     full_text, images = OCRService.process_session_files(request.session_id)
     _tlog(_t0, f"ocr_done chars={len(full_text)} imgs={len(images)}")  # TIMING-TEMP
@@ -102,6 +104,12 @@ async def generate_exam(request: GenerateRequest, background_tasks: BackgroundTa
             context_text = "\n".join(context_chunks)
             logging.info("Using RAG context (15 chunks) for generation")
     _tlog(_t0, f"context_built ctx_chars={len(context_text)}")  # TIMING-TEMP
+    try:  # TIMING-TEMP
+        _sess_dir = _os.path.join(_os.path.dirname(_os.path.dirname(_os.path.abspath(__file__))), "uploads", request.session_id)  # TIMING-TEMP
+        logging.warning(f"TIMING-TEMP ctx | session={request.session_id} files={sorted(_os.listdir(_sess_dir))}")  # TIMING-TEMP
+    except Exception as _e:  # TIMING-TEMP
+        logging.warning(f"TIMING-TEMP ctx | could not list session files: {_e}")  # TIMING-TEMP
+    logging.warning(f"TIMING-TEMP ctx | first 400 chars sent to Gemini: {context_text[:400]!r}")  # TIMING-TEMP
 
     # ── 5. MOCK MODE ──────────────────────────────────────────────────────────
     if llm_service.mock_mode:
