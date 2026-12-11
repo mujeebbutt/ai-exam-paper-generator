@@ -86,8 +86,16 @@ Environment variables the relaunch changes rely on:
 Run uvicorn with `--proxy-headers --forwarded-allow-ips=127.0.0.1` so the login rate limit sees real client IPs.
 Rate limits and generation counters live in memory, so keep **one** worker (or move them to Redis before scaling out).
 
-Existing databases need `backend/db/migrations/006_attempt_integrity.sql` (adds `student_attempts.grade_count`
-and a unique index on `student_answers(attempt_id, question_id)`); on Postgres apply it with `psql`.
+Schema changes (share codes, practice mode, grading counter, unique answer index) are applied automatically at
+startup by `backend/db/schema_upgrade.py` on SQLite and Postgres; existing exams get a share code and keep
+one-attempt-per-student. The `.sql` files in `backend/db/migrations/` are the manual equivalents.
+
+Students open an exam through the teacher's **Copy student link** (Library). The link carries the exam's share
+code in the URL fragment (`/#take=<id>.<code>`); the exam owner never needs a code. By default each student gets
+one attempt; the owner can allow more with `PUT /api/exams/{id}/practice-mode` `{"practice_mode": true}`.
+
+PDF export needs `fpdf2` + `uharfbuzz` (in requirements) and the fonts in `backend/fonts` (Noto, SIL OFL).
+Remove any old `fpdf` package first: `pip uninstall fpdf && pip install -r requirements.txt`.
 
 Tests: `cd backend && pip install pytest httpx && python -m pytest` (offline: temp SQLite, stubbed Gemini).
 
