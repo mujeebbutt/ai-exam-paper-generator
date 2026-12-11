@@ -71,7 +71,7 @@ document.addEventListener('DOMContentLoaded', () => {
             container.innerHTML = `
                 <div class="text-center py-16 text-rose-500/60 font-black">
                     <span class="material-symbols-outlined text-6xl block mb-4">error</span>
-                    Could not load progress: ${err.message}
+                    Could not load progress: ${escapeHtml(err.message)}
                 </div>`;
         }
     };
@@ -132,7 +132,7 @@ document.addEventListener('DOMContentLoaded', () => {
                     ${weakTopics.map(t => `
                         <div class="premium-glass p-6 rounded-[2rem] border ${t.is_weak ? 'border-amber-500/30' : 'border-white/5'} flex items-center justify-between gap-4">
                             <div>
-                                <p class="font-black text-white text-sm">${t.topic}</p>
+                                <p class="font-black text-white text-sm">${escapeHtml(t.topic)}</p>
                                 <p class="text-[10px] font-bold text-white/30 mt-1">${t.questions_answered} question(s) answered</p>
                             </div>
                             <div class="text-right shrink-0">
@@ -159,11 +159,11 @@ document.addEventListener('DOMContentLoaded', () => {
         return `
             <div class="premium-glass px-8 py-5 rounded-[2rem] border border-white/5 flex items-center justify-between gap-4 flex-wrap">
                 <div>
-                    <p class="font-black text-white">${a.exam_title || 'Untitled Exam'}</p>
-                    <p class="text-[10px] font-bold text-white/30 uppercase tracking-widest mt-1">${a.subject || 'General'} · ${dateStr}</p>
+                    <p class="font-black text-white">${escapeHtml(a.exam_title || 'Untitled Exam')}</p>
+                    <p class="text-[10px] font-bold text-white/30 uppercase tracking-widest mt-1">${escapeHtml(a.subject || 'General')} · ${escapeHtml(dateStr)}</p>
                 </div>
                 <div class="flex items-center gap-4">
-                    <span class="text-[9px] font-black uppercase tracking-widest px-3 py-1.5 rounded-full border ${a.status === 'graded' ? 'border-emerald-500/30 text-emerald-400' : 'border-white/10 text-white/40'}">${a.status.replace('_', ' ')}</span>
+                    <span class="text-[9px] font-black uppercase tracking-widest px-3 py-1.5 rounded-full border ${a.status === 'graded' ? 'border-emerald-500/30 text-emerald-400' : 'border-white/10 text-white/40'}">${escapeHtml(a.status.replace('_', ' '))}</span>
                     <span class="text-xl font-black tabular-nums ${scoreColor}">${percent !== null ? `${formatScore(a.total_score)}/${formatScore(a.max_score)} (${percent}%)` : '—'}</span>
                 </div>
             </div>`;

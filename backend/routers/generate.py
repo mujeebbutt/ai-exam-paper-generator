@@ -1,14 +1,17 @@
 from fastapi import APIRouter, HTTPException, Depends, BackgroundTasks
-from routers.auth import get_current_user_optional
+from routers.auth import get_current_user
+from routers.upload import session_owner_id
+from services import security
 from models.schemas import GenerateRequest, SectionConfig, BrandingInfo, StudentInfo
 from services.vector_store import VectorStore
-from services.llm_service import LLMService
+from services.llm_service import LLMService, QUESTIONS_SCHEMA
 from services.ocr_service import OCRService
 from services.validator import Validator
 from services.deduplicator import Deduplicator
 from services.bloom_classifier import BloomClassifier
 from services.analytics_service import AnalyticsService
 from utils.prompt_templates import PromptTemplates
+from utils import mcq
 from db.database import get_db
 from db import models
 from sqlalchemy.orm import Session
@@ -16,34 +19,56 @@ from typing import List, Optional
 import json
 import logging
 import asyncio
-from datetime import datetime
+from datetime import datetime, timezone
 import time
 
 router = APIRouter()
 vector_store = VectorStore()
 llm_service = LLMService()
 
-# In-memory dictionary to track request timestamps for spam prevention
-_request_timestamps = {}
+GENERIC_GENERATION_ERROR = "Something went wrong while generating the exam. Please try again."
+
+
+def _check_session_access(session_id: str, user: models.User, db: Session):
+    """An upload session may only be generated from by the user who uploaded it (or who already
+    generated an exam from it). Same 403 whether the session exists or not."""
+    owner = session_owner_id(session_id)
+    if owner == user.id:
+        return
+    if owner is None and db.query(models.Exam.id).filter(
+            models.Exam.session_id == session_id, models.Exam.user_id == user.id).first():
+        return
+    raise HTTPException(status_code=403, detail="You do not have access to these uploaded files.")
+
+
+def _generations_today_in_db(db: Session, user_id: int) -> int:
+    midnight = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0, tzinfo=None)
+    return db.query(models.Exam.id).filter(models.Exam.user_id == user_id, models.Exam.created_at >= midnight).count()
 
 def _tlog(t0, step):  # TIMING-TEMP
     logging.warning(f"TIMING-TEMP generate | {step:<28} | +{time.perf_counter() - t0:7.2f}s since request start")  # TIMING-TEMP
 
 @router.post("/generate")
 async def generate_exam(request: GenerateRequest, background_tasks: BackgroundTasks, db: Session = Depends(get_db),
-                         current_user: models.User = Depends(get_current_user_optional)):
+                         current_user: models.User = Depends(get_current_user)):
     """
     Single-phase AI generation with dynamic sections and strict counts.
+    Logged-in users only; one generation at a time per user, plus a cooldown and a daily quota.
     """
+    _check_session_access(request.session_id, current_user, db)
+    security.begin_generation(current_user.id)
+    image_sink = []
+    try:
+        return await _run_generation(request, background_tasks, db, current_user, image_sink)
+    finally:
+        OCRService.close_images(image_sink)
+        security.release_generation(current_user.id)
+
+
+async def _run_generation(request: GenerateRequest, background_tasks: BackgroundTasks, db: Session,
+                           current_user: models.User, image_sink: list):
     _t0 = time.perf_counter()  # TIMING-TEMP
     _tlog(_t0, "request_received(deps resolved)")  # TIMING-TEMP
-    # ── 0. Prevent Request Spam (5-second cooldown) ───────────────────────────
-    current_time = time.time()
-    last_time = _request_timestamps.get(request.session_id, 0)
-    if current_time - last_time < 5:
-        raise HTTPException(status_code=429, detail="Please wait a few seconds before requesting another generation.")
-    _request_timestamps[request.session_id] = current_time
-
     # ── 1. Calculate total questions needed ───────────────────────────────────
     total_questions = sum(sec.count for sec in request.sections)
     if total_questions == 0:
@@ -54,7 +79,9 @@ async def generate_exam(request: GenerateRequest, background_tasks: BackgroundTa
     # produce a NEW set of questions on the same session, so handing back the cached exam
     # unchanged would defeat the point.
     if not request.force_regenerate:
-        existing_exam = db.query(models.Exam).filter(models.Exam.session_id == request.session_id).order_by(models.Exam.id.desc()).first()
+        existing_exam = (db.query(models.Exam)
+                         .filter(models.Exam.session_id == request.session_id, models.Exam.user_id == current_user.id)
+                         .order_by(models.Exam.id.desc()).first())
         if existing_exam and existing_exam.questions_data:
             try:
                 cached_sections = existing_exam.sections or []
@@ -75,10 +102,18 @@ async def generate_exam(request: GenerateRequest, background_tasks: BackgroundTa
             except Exception:
                 pass
 
+    # ── 2b. Daily quota — only real (paid) generations count, cache hits above don't ──
+    if max(security.generations_used_today(current_user.id),
+           _generations_today_in_db(db, current_user.id)) >= security.generation_daily_limit():
+        raise HTTPException(status_code=429, detail="Daily generation limit reached. Please try again tomorrow.")
+    security.count_generation(current_user.id)
+
     _tlog(_t0, "cache_check_done")  # TIMING-TEMP
     logging.warning(f"TIMING-TEMP cache | MISS (force_regenerate={request.force_regenerate}) session={request.session_id}")  # TIMING-TEMP
     # ── 3. Extract text & images ──────────────────────────────────────────────
-    full_text, images = OCRService.process_session_files(request.session_id)
+    # PDF/image parsing is blocking CPU/disk work: run it in a worker thread, not on the event loop.
+    full_text, images = await asyncio.to_thread(OCRService.process_session_files, request.session_id)
+    image_sink.extend(images)  # closed by the caller when the request ends
     _tlog(_t0, f"ocr_done chars={len(full_text)} imgs={len(images)}")  # TIMING-TEMP
 
     if not full_text and not images:
@@ -87,7 +122,7 @@ async def generate_exam(request: GenerateRequest, background_tasks: BackgroundTa
     import os as _os  # TIMING-TEMP
     _embed_always = _os.environ.get("EMBED_ALWAYS") == "1"  # TIMING-TEMP
     if _embed_always and full_text:  # TIMING-TEMP
-        vector_store.store_document(request.session_id, full_text)  # TIMING-TEMP
+        await asyncio.to_thread(vector_store.store_document, request.session_id, full_text)  # TIMING-TEMP
     _tlog(_t0, "vector_store_store_done")  # TIMING-TEMP
 
     # ── 4. Build context ──────────────────────────────────────────────────────
@@ -98,9 +133,9 @@ async def generate_exam(request: GenerateRequest, background_tasks: BackgroundTa
             logging.info("Using full text for generation context")
         else:
             if not _embed_always:  # TIMING-TEMP
-                vector_store.store_document(request.session_id, full_text)
+                await asyncio.to_thread(vector_store.store_document, request.session_id, full_text)
             query = f"Key concepts and topics for exam questions about {request.topic or 'the content'}"
-            context_chunks = vector_store.query(request.session_id, query, n_results=15)
+            context_chunks = await asyncio.to_thread(vector_store.query, request.session_id, query, 15)
             context_text = "\n".join(context_chunks)
             logging.info("Using RAG context (15 chunks) for generation")
     _tlog(_t0, f"context_built ctx_chars={len(context_text)}")  # TIMING-TEMP
@@ -141,7 +176,8 @@ async def generate_exam(request: GenerateRequest, background_tasks: BackgroundTa
         response_json = await llm_service.generate_response(
             gen_prompt,
             PromptTemplates.SYSTEM_PROMPT,
-            images=images if images else None
+            images=images if images else None,
+            response_schema=QUESTIONS_SCHEMA,
         )
         _tlog(_t0, f"llm_call_END resp_chars={len(response_json) if isinstance(response_json, str) else -1}")  # TIMING-TEMP
 
@@ -206,6 +242,8 @@ async def generate_exam(request: GenerateRequest, background_tasks: BackgroundTa
             
             # Format and add to final
             for q in selected:
+                if q_type == "mcq":  # stored format is always the option letter, e.g. "B"
+                    q["answer"] = mcq.normalize_answer(q.get("answer"), q.get("options"))
                 q["difficulty"] = request.difficulty
                 q["bloom_level"] = BloomClassifier.classify(q.get("question", ""), request.difficulty)
                 final_questions.append(q)
@@ -224,7 +262,7 @@ async def generate_exam(request: GenerateRequest, background_tasks: BackgroundTa
             long_marks = next((s.marks for s in request.sections if s.type.lower() == 'long'), 10)
             
             new_exam = models.Exam(
-                user_id=current_user.id if current_user else None,
+                user_id=current_user.id,
                 session_id=request.session_id,
                 title=request.exam_title,
                 subject=final_subject,
@@ -244,8 +282,10 @@ async def generate_exam(request: GenerateRequest, background_tasks: BackgroundTa
             db.refresh(new_exam)
             new_exam_id = new_exam.id
         except Exception as e:
-            logging.error(f"Database save error: {e}")
-            new_exam_id = None
+            # Never hand back an exam with no id: the client couldn't take, export or find it.
+            db.rollback()
+            logging.error(f"Database save error: {e}", exc_info=True)
+            raise HTTPException(status_code=500, detail="The exam was generated but could not be saved. Please try again.")
 
         _tlog(_t0, "db_save_done -> returning")  # TIMING-TEMP
         background_tasks.add_task(AnalyticsService.send_event, request.ga_client_id,
@@ -262,23 +302,24 @@ async def generate_exam(request: GenerateRequest, background_tasks: BackgroundTa
         raise
     except Exception as e:
         logging.error(f"Generation error: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=GENERIC_GENERATION_ERROR)
 
 @router.post("/exams/{exam_id}/regenerate")
 async def regenerate_similar_exam(exam_id: int, background_tasks: BackgroundTasks, ga_client_id: Optional[str] = None,
                                    db: Session = Depends(get_db),
-                                   current_user: models.User = Depends(get_current_user_optional)):
+                                   current_user: models.User = Depends(get_current_user)):
     """
     Practice mode: generates a fresh set of questions on the same source material/topic as an
     existing exam, explicitly steered away from repeating the original questions (see
     PromptTemplates.build_generation_prompt's avoid_questions block). Reuses the exact same
-    generation pipeline as POST /generate by calling generate_exam() directly, rather than
+    generation pipeline as POST /generate by calling _run_generation() directly, rather than
     duplicating any of its caching/parsing/validation/DB-save logic here — including its
     exam_generated GA4 event, via ga_client_id (a query param rather than a body field since this
     endpoint otherwise sends no request body at all — see api.js's regenerateExamApi()).
     """
-    original = db.query(models.Exam).filter(models.Exam.id == exam_id).first()
+    original = db.query(models.Exam).filter(models.Exam.id == exam_id, models.Exam.user_id == current_user.id).first()
     if not original:
+        # Same answer for "doesn't exist" and "belongs to someone else".
         raise HTTPException(status_code=404, detail="Exam not found.")
     if not original.questions_data:
         raise HTTPException(status_code=400, detail="This exam has no questions to base a practice set on.")
@@ -318,10 +359,16 @@ async def regenerate_similar_exam(exam_id: int, background_tasks: BackgroundTask
         ga_client_id=ga_client_id,
     )
 
-    return await generate_exam(practice_request, background_tasks, db, current_user)
+    security.begin_generation(current_user.id)
+    image_sink = []
+    try:
+        return await _run_generation(practice_request, background_tasks, db, current_user, image_sink)
+    finally:
+        OCRService.close_images(image_sink)
+        security.release_generation(current_user.id)
 
 
-async def _mock_generation(request: GenerateRequest, context_text: str, db: Session, current_user: models.User = None,
+async def _mock_generation(request: GenerateRequest, context_text: str, db: Session, current_user: models.User,
                             background_tasks: BackgroundTasks = None):
     """Mock mode generation."""
     from services.llm_service import LLMService as _LLM
@@ -336,6 +383,8 @@ async def _mock_generation(request: GenerateRequest, context_text: str, db: Sess
     for s in request.sections:
         type_qs = [q for q in questions if q.get("type", "").lower() == s.type.lower()][:s.count]
         for q in type_qs:
+            if (q.get("type") or "").lower() == "mcq":
+                q["answer"] = mcq.normalize_answer(q.get("answer"), q.get("options"))
             q["difficulty"] = request.difficulty
             q["bloom_level"] = BloomClassifier.classify(q.get("question", ""), request.difficulty)
             final_questions.append(q)
@@ -349,7 +398,7 @@ async def _mock_generation(request: GenerateRequest, context_text: str, db: Sess
         long_marks = next((s.marks for s in request.sections if s.type.lower() == 'long'), 10)
         
         new_exam = models.Exam(
-            user_id=current_user.id if current_user else None,
+            user_id=current_user.id,
             session_id=request.session_id,
             title=request.exam_title,
             subject=final_subject,
@@ -369,8 +418,9 @@ async def _mock_generation(request: GenerateRequest, context_text: str, db: Sess
         db.refresh(new_exam)
         new_exam_id = new_exam.id
     except Exception as e:
-        logging.error(f"Mock DB save error: {e}")
-        new_exam_id = None
+        db.rollback()
+        logging.error(f"Mock DB save error: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail="The exam was generated but could not be saved. Please try again.")
 
     if background_tasks is not None:
         background_tasks.add_task(AnalyticsService.send_event, request.ga_client_id,

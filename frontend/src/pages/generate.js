@@ -411,7 +411,7 @@ document.addEventListener('DOMContentLoaded', () => {
         
         fileList.innerHTML = files.map((file, index) => `
             <span class="px-3 py-1 bg-white/5 rounded-full text-[8px] font-black text-white/60 border border-white/5 flex items-center gap-1 group">
-                ${statusIndicator} ${file.name.length > 15 ? file.name.substring(0, 12) + '...' : file.name}
+                ${statusIndicator} ${escapeHtml(file.name.length > 15 ? file.name.substring(0, 12) + '...' : file.name)}
                 <span onclick="removeFile(${index})" 
                       class="cursor-pointer text-white/20 hover:text-rose-500 transition-colors ml-1 text-xs font-bold">
                     ×
@@ -578,7 +578,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 state.branding.logo_path = data.logo_url;
                 
                 if (logoPreview) {
-                    logoPreview.innerHTML = `<img src="${data.logo_url}" class="w-full h-full object-contain" />`;
+                    logoPreview.innerHTML = `<img src="${escapeHtml(data.logo_url)}" class="w-full h-full object-contain" />`;
                     logoPreview.classList.remove('border-dashed');
                 }
                 renderPreview(state);
@@ -667,7 +667,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
             const response = await fetch(`${API_BASE}/export`, {
                 method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
+                headers: { 'Content-Type': 'application/json', ...authHeaders() },
                 body: JSON.stringify({
                     session_id: state.sessionId,
                     format: format,
@@ -1061,7 +1061,7 @@ document.addEventListener('DOMContentLoaded', () => {
                         <div class="w-16 h-16 rounded-2xl bg-primary/10 border border-primary/20 flex items-center justify-center text-primary group-hover:scale-110 transition-transform">
                             <span class="material-symbols-outlined text-3xl">description</span>
                         </div>
-                        <button onclick="deleteExam('${exam.id || ''}', '${exam.session_id || ''}', event)" 
+                        <button onclick="deleteExam('${Number(exam.id) || ''}', '${/^[0-9a-f-]{36}$/i.test(exam.session_id || '') ? exam.session_id : ''}', event)" 
                                 class="p-3 rounded-xl bg-white/5 hover:bg-rose-500/20 text-white/20 hover:text-rose-500 transition-all border border-transparent hover:border-rose-500/30">
                             <span class="material-symbols-outlined text-sm">delete</span>
                         </button>
@@ -1069,8 +1069,8 @@ document.addEventListener('DOMContentLoaded', () => {
                     
                     <div class="space-y-4 flex-grow cursor-pointer" onclick="viewExam(${index})">
                         <div class="space-y-1">
-                            <span class="text-[9px] font-black uppercase tracking-widest text-primary">${exam.subject || 'Academic Paper'}</span>
-                            <h4 class="text-3xl font-black text-white group-hover:text-primary transition-colors line-clamp-2 leading-none">${exam.title || 'Untitled Assessment'}</h4>
+                            <span class="text-[9px] font-black uppercase tracking-widest text-primary">${escapeHtml(exam.subject || 'Academic Paper')}</span>
+                            <h4 class="text-3xl font-black text-white group-hover:text-primary transition-colors line-clamp-2 leading-none">${escapeHtml(exam.title || 'Untitled Assessment')}</h4>
                         </div>
                         
                         <div class="flex gap-4 pt-4 border-t border-white/5 text-white/30 text-[10px] font-black uppercase tracking-widest">
@@ -1080,12 +1080,22 @@ document.addEventListener('DOMContentLoaded', () => {
                         </div>
                     </div>
                     
-                    <div class="mt-8 flex gap-3">
+                    <div class="mt-6 flex items-center justify-between" title="When on, students see the correct answers and explanations after submitting, and may retake the exam">
+                        <span class="text-[9px] font-black uppercase tracking-widest text-white/40">Practice mode</span>
+                        <label class="switch scale-50">
+                            <input type="checkbox" class="practice-mode-toggle" data-exam-id="${Number(exam.id) || ''}" ${exam.practice_mode ? 'checked' : ''} onchange="togglePracticeMode(${index}, this)">
+                            <span class="slider"></span>
+                        </label>
+                    </div>
+                    <div class="mt-4 flex gap-3">
                         <button onclick="viewExam(${index})" class="flex-grow py-4 rounded-2xl bg-white/5 hover:bg-white/10 border border-white/10 text-[9px] font-black uppercase tracking-widest text-white transition-all">
                             View Paper
                         </button>
                         <button onclick="window.openStartAttemptModal(${exam.id})" class="flex-grow py-4 rounded-2xl bg-primary/10 hover:bg-primary/20 border border-primary/20 text-primary text-[9px] font-black uppercase tracking-widest transition-all flex items-center justify-center gap-2">
                             <span class="material-symbols-outlined text-sm">edit_note</span> Take Exam
+                        </button>
+                        <button onclick="copyStudentLink(${index}, this)" title="Copy a link students can open to take this exam" class="py-4 px-5 rounded-2xl bg-white/5 hover:bg-white/10 border border-white/10 text-white text-[9px] font-black uppercase tracking-widest transition-all flex items-center justify-center gap-2">
+                            <span class="material-symbols-outlined text-sm">link</span> Copy student link
                         </button>
                     </div>
                 </div>
@@ -1094,7 +1104,7 @@ document.addEventListener('DOMContentLoaded', () => {
             console.error('Load vault error:', err);
             vaultList.innerHTML = `<div class="text-center py-20 text-rose-500/60 font-black">
                 <span class="material-symbols-outlined text-6xl block mb-4">error</span>
-                Sync Error: ${err.message}
+                Sync Error: ${escapeHtml(err.message)}
             </div>`;
         }
     }
@@ -1122,6 +1132,41 @@ document.addEventListener('DOMContentLoaded', () => {
         showAIMessage(`📄 Loaded exam: ${exam.title || 'Untitled'}`);
     };
 
+    // Owner's "Practice mode" switch. Saved on the server; the switch snaps back if the save fails.
+    window.togglePracticeMode = async (index, input) => {
+        const exam = state.currentExams[index];
+        if (!exam) return;
+        const wanted = input.checked;
+        input.disabled = true;
+        try {
+            const res = await setExamPracticeMode(exam.id, wanted);
+            exam.practice_mode = !!res.practice_mode;
+            input.checked = exam.practice_mode;
+            showAIMessage(exam.practice_mode ? '✅ Practice mode is on for this exam.' : '✅ Practice mode is off for this exam.');
+        } catch (err) {
+            input.checked = !wanted;
+            showAIError('❌ ' + err.message);
+        } finally {
+            input.disabled = false;
+        }
+    };
+
+    // Teacher's "Copy student link": site address + #take=<id>.<share code>. The code sits in the
+    // URL fragment, so it is never sent to a server or written to access logs.
+    window.copyStudentLink = async (index, btn) => {
+        const exam = state.currentExams[index];
+        if (!exam || !exam.share_code) { showAIError('❌ This exam has no share code yet. Reload the Library and try again.'); return; }
+        const link = `${location.origin}${location.pathname}#take=${exam.id}.${exam.share_code}`;
+        try {
+            await navigator.clipboard.writeText(link);
+        } catch (e) {
+            window.prompt('Copy this student link:', link); // clipboard blocked (e.g. plain http): let them copy by hand
+        }
+        const label = btn && btn.lastChild;
+        if (label) { const old = label.textContent; label.textContent = ' Link copied!'; setTimeout(() => { label.textContent = old; }, 2000); }
+        showAIMessage('🔗 Student link copied. Anyone with a UstadExam account who opens it can take this exam.');
+    };
+
     window.deleteExam = (id, sessionId, event) => {
         if (event) event.stopPropagation();
         
@@ -1132,6 +1177,12 @@ document.addEventListener('DOMContentLoaded', () => {
         
         const confirmBtn = document.getElementById('confirm-delete-btn');
         if (!confirmBtn) return;
+        // Reset the dialog (a previous "can't delete" message may still be showing in it).
+        const titleEl = document.getElementById('delete-confirm-title');
+        const textEl = document.getElementById('delete-confirm-text');
+        if (titleEl) titleEl.textContent = 'Delete Exam?';
+        if (textEl) textEl.textContent = 'This action is permanent and cannot be undone.';
+        confirmBtn.style.display = '';
         
         confirmBtn.onclick = async () => {
             try {
@@ -1143,10 +1194,19 @@ document.addEventListener('DOMContentLoaded', () => {
                     throw new Error("No exam identifier provided");
                 }
                 
-                const response = await fetch(`${API_BASE}/exams/${targetId}`, { 
-                    method: 'DELETE' 
+                const response = await fetch(`${API_BASE}/exams/${encodeURIComponent(targetId)}`, { 
+                    method: 'DELETE',
+                    headers: authHeaders()
                 });
                 
+                if (response.status === 409) {
+                    // Exam has student attempts: explain it right in the dialog instead of a generic error.
+                    const errData = await response.json().catch(() => ({}));
+                    if (titleEl) titleEl.textContent = "Can't delete this exam";
+                    if (textEl) textEl.textContent = errData.detail || "Students have already attempted this exam, so it can't be deleted.";
+                    confirmBtn.style.display = 'none';
+                    return;
+                }
                 if (!response.ok) {
                     const errData = await response.json().catch(() => ({}));
                     throw new Error(errData.detail || "Delete failed");
@@ -1198,7 +1258,9 @@ document.addEventListener('DOMContentLoaded', () => {
 
     function renderAvatarMessage() {
         if (!aiMessage) return;
-        aiMessage.innerHTML = avatarState === 'error' ? avatarErrorMessage : AVATAR_TIPS[avatarTipIndex];
+        // AVATAR_TIPS are our own constants (they contain markup on purpose); an error message is
+        // arbitrary text (server errors, file names) and is escaped.
+        aiMessage.innerHTML = avatarState === 'error' ? escapeHtml(avatarErrorMessage) : AVATAR_TIPS[avatarTipIndex];
     }
 
     function startAvatarTipRotation() {
@@ -1223,7 +1285,7 @@ document.addEventListener('DOMContentLoaded', () => {
         avatarState = 'idle-tip';
         avatarErrorMessage = null;
         if (robotAvatar) robotAvatar.classList.remove('animate-wiggle');
-        aiMessage.innerHTML = msg;
+        aiMessage.innerHTML = escapeHtml(msg);
         clearTimeout(avatarTransientTimer);
         avatarTransientTimer = setTimeout(renderAvatarMessage, 5000);
     }

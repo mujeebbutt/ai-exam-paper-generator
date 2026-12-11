@@ -1,7 +1,7 @@
 import json
 import logging
 from typing import Optional
-from services.llm_service import LLMService
+from services.llm_service import LLMService, GRADING_SCHEMA
 from utils.prompt_templates import PromptTemplates
 
 
@@ -57,7 +57,7 @@ class GradingService:
             )
 
             response_text = await self.llm_service.generate_response(
-                prompt, PromptTemplates.GRADING_SYSTEM_PROMPT
+                prompt, PromptTemplates.GRADING_SYSTEM_PROMPT, response_schema=GRADING_SCHEMA
             )
 
             if isinstance(response_text, str) and '"error":' in response_text:
@@ -110,5 +110,5 @@ class GradingService:
             }
         except Exception as e:
             logging.error(f"Grading error (marked for manual review): {e}", exc_info=True)
-            fallback["error"] = str(e)
+            fallback["error"] = "Automatic grading failed for this answer; it needs manual review."
             return fallback

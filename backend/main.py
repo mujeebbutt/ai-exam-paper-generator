@@ -1,4 +1,6 @@
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
 import os
 import sentry_sdk
 
@@ -6,10 +8,10 @@ import sentry_sdk
 # (JWT_SECRET_KEY, GEMINI_API_KEY, DATABASE_URL, ALLOWED_ORIGINS, ...) is read via a plain
 # os.getenv() where it's needed, so this matches that established convention rather than
 # introducing a new pattern for just this one value. Shared by both sentry_sdk.init()'s
-# `environment` below and the /sentry-debug gate further down, so the two can't drift out of
-# sync with each other (e.g. Sentry labeling events "production" while the debug route is still
-# reachable, or vice versa) — one variable, read once.
-ENVIRONMENT = os.getenv("ENVIRONMENT", "development")
+# `environment` below and the production-only switches further down (API docs off, secret check),
+# so they can't drift out of sync — one variable, read once.
+ENVIRONMENT = os.getenv("ENVIRONMENT", "development").lower()
+IS_PRODUCTION = ENVIRONMENT == "production"
 
 # Must run before the FastAPI app is created — this is what lets Sentry's integration patch
 # FastAPI/Starlette internals to auto-capture unhandled exceptions from every route.
@@ -38,8 +40,10 @@ sentry_sdk.init(
 )
 
 from fastapi.middleware.cors import CORSMiddleware
+import services.auth_service  # noqa: F401  (raises at import if production has no real JWT_SECRET_KEY)
 from db.database import engine, Base
 from routers import upload, generate, export, bank, attempts, auth, pages
+from models.schemas import PASSWORD_TOO_LONG_MSG
 from fastapi.staticfiles import StaticFiles
 from contextlib import asynccontextmanager
 import asyncio
@@ -50,6 +54,8 @@ logger = logging.getLogger(__name__)
 
 # Create DB tables
 Base.metadata.create_all(bind=engine)
+from db.schema_upgrade import upgrade_schema
+upgrade_schema(engine)  # adds columns create_all() can't add to existing tables
 
 
 async def _warm_up_vector_store():
@@ -90,7 +96,26 @@ async def lifespan(app: FastAPI):
     # hold any resource that needs an explicit close.
 
 
-app = FastAPI(title="UstadExam", version="1.0.0", lifespan=lifespan)
+# Interactive API docs and the OpenAPI schema are a map of every route — off in production.
+_docs_kwargs = {"docs_url": None, "redoc_url": None, "openapi_url": None} if IS_PRODUCTION else {}
+app = FastAPI(title="UstadExam", version="1.0.0", lifespan=lifespan, **_docs_kwargs)
+
+@app.exception_handler(RequestValidationError)
+async def _validation_error_handler(request: Request, exc: RequestValidationError):
+    """FastAPI's default 422 body is a list of dicts, which the frontend would show as
+    "[object Object]". Return the first problem as a plain, readable `detail` string instead.
+    An over-long password is the one case reported as a 400 (a clear message, not a 500)."""
+    problems = []
+    for err in exc.errors():
+        msg = str(err.get("msg", "Invalid value"))
+        if msg.startswith("Value error, "):
+            msg = msg[len("Value error, "):]
+        if PASSWORD_TOO_LONG_MSG in msg:
+            return JSONResponse(status_code=400, content={"detail": PASSWORD_TOO_LONG_MSG})
+        loc = [str(p) for p in err.get("loc", ()) if p not in ("body", "query", "path")]
+        problems.append(f"{'.'.join(loc)}: {msg}" if loc else msg)
+    return JSONResponse(status_code=422, content={"detail": "; ".join(problems[:5]) or "Invalid request."})
+
 
 # Configure CORS for the frontend. In production (ustadexam.com, frontend+backend same origin
 # behind Railway's proxy) same-origin fetches aren't subject to CORS at all, so this mainly
@@ -133,30 +158,16 @@ async def status():
     # services/vector_store.py — Chroma/embedding-model failures are isolated there on purpose,
     # so the rest of the app (this status check included) stays up regardless.
     return {
-        "message": "UstadExam API is running in production (Railway)",
+        "message": "UstadExam API is running",
         "vector_store": generate.vector_store.get_health(),
     }
-
-# ============================================================================
-# TEMPORARY — Sentry verification route. Delete this once you've confirmed the
-# test error actually shows up in the Sentry dashboard. Anyone can hit this
-# and it does nothing useful once verified — don't leave it in production.
-#
-# Gated on ENVIRONMENT so it's unreachable (never even registered as a route —
-# not just hidden/disabled) whenever ENVIRONMENT=production. Still worth
-# deleting once verified rather than leaning on this gate long-term.
-# ============================================================================
-if ENVIRONMENT != "production":
-    @app.get("/sentry-debug")
-    async def trigger_error():
-        division_by_zero = 1 / 0
 
 # Real, separately-crawlable server-rendered routes for the public/marketing pages (Pricing,
 # Features, About, and all legal docs) — see routers/pages.py for why these needed to exist as
 # real URLs instead of JS-toggled panels inside index.html, and why "/" itself is deliberately
 # NOT one of them (it stays the SPA's actual entry point/session-boot route below). Registered
 # here, before the catch-all StaticFiles mount, so these specific paths take priority over it —
-# same reasoning as /api/status and /sentry-debug above.
+# same reasoning as /api/status above.
 app.include_router(pages.router)
 
 # Serve the frontend (plain HTML/CSS/JS, no build step) so ustadexam.com/ loads the actual UI

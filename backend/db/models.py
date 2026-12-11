@@ -1,7 +1,14 @@
-from sqlalchemy import Column, Integer, String, Text, DateTime, ForeignKey, JSON, Boolean, Float
+from sqlalchemy import Column, Integer, String, Text, DateTime, ForeignKey, JSON, Boolean, Float, UniqueConstraint
 from sqlalchemy.orm import relationship
+from sqlalchemy.sql import expression
 from datetime import datetime
+import secrets
 from db.database import Base
+
+def new_share_code() -> str:
+    """Unguessable code a student needs (with the exam id) to start an attempt."""
+    return secrets.token_urlsafe(9)
+
 
 class User(Base):
     __tablename__ = "users"
@@ -66,6 +73,8 @@ class Exam(Base):
     branding = Column(JSON) # Store uni, dept, logo_path
     student_info = Column(JSON) # Store enabled, show_name, show_roll_no
     questions_data = Column(JSON) # List of question IDs or snapshot
+    share_code = Column(String, unique=True, index=True, nullable=True, default=new_share_code) # nullable only for the instant between ALTER TABLE and backfill (db/schema_upgrade.py)
+    practice_mode = Column(Boolean, nullable=False, default=False, server_default=expression.false()) # owner switch: allow students more than one attempt
     created_at = Column(DateTime, default=datetime.utcnow)
 
     owner = relationship("User", back_populates="exams")
@@ -91,6 +100,7 @@ class StudentAttempt(Base):
     total_score = Column(Float, nullable=True)
     max_score = Column(Float, nullable=True)
     flagged_fast_submission = Column(Boolean, default=False) # set at submit time — see AttemptService.is_fast_submission
+    grade_count = Column(Integer, nullable=False, default=0, server_default="0") # how many AI grading runs this attempt has had (initial + owner re-grades), capped in routers/attempts.py
 
     exam = relationship("Exam")
     answers = relationship("StudentAnswer", back_populates="attempt", cascade="all, delete-orphan")
@@ -98,6 +108,8 @@ class StudentAttempt(Base):
 
 class StudentAnswer(Base):
     __tablename__ = "student_answers"
+    # One answer row per question per attempt — the database-level backstop for double submits.
+    __table_args__ = (UniqueConstraint("attempt_id", "question_id", name="uq_student_answers_attempt_question"),)
 
     id = Column(Integer, primary_key=True, index=True)
     attempt_id = Column(Integer, ForeignKey("student_attempts.id"), nullable=False, index=True)

@@ -2,6 +2,7 @@ from sqlalchemy.orm import Session
 from db import models
 from typing import List, Optional
 import re
+from utils import mcq
 
 
 class AttemptService:
@@ -47,7 +48,7 @@ class AttemptService:
                 text=q_data.get("question", ""),
                 type=q_type,
                 options=q_data.get("options"),
-                answer=q_data.get("answer", ""),
+                answer=(mcq.normalize_answer(q_data.get("answer", ""), q_data.get("options")) if q_type == "mcq" else q_data.get("answer", "")),
                 explanation=q_data.get("explanation"),
                 marking_scheme=q_data.get("marking_scheme"),
                 topic=exam.subject,

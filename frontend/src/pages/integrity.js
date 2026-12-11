@@ -51,7 +51,7 @@ document.addEventListener('DOMContentLoaded', () => {
             contentEl.innerHTML = `
                 <div class="text-center py-20 text-rose-500/60 font-black">
                     <span class="material-symbols-outlined text-6xl block mb-4">error</span>
-                    Could not load integrity log: ${err.message}
+                    Could not load integrity log: ${escapeHtml(err.message)}
                 </div>`;
         }
     };
@@ -88,8 +88,8 @@ document.addEventListener('DOMContentLoaded', () => {
                 <button type="button" onclick="window.toggleIntegrityRow(${a.attempt_id})"
                     class="w-full flex items-center justify-between gap-4 flex-wrap px-8 py-5 hover:bg-white/5 transition-all text-left">
                     <div>
-                        <p class="font-black text-white">${a.student_id}</p>
-                        <p class="text-[10px] font-bold text-white/30 uppercase tracking-widest mt-1">${dateStr} · ${scoreText}</p>
+                        <p class="font-black text-white">${escapeHtml(a.student_id)}</p>
+                        <p class="text-[10px] font-bold text-white/30 uppercase tracking-widest mt-1">${escapeHtml(dateStr)} · ${escapeHtml(scoreText)}</p>
                     </div>
                     <div class="flex items-center gap-3 flex-wrap">
                         ${(a.tab_switch_count + a.focus_loss_count) > 0 ? `
@@ -113,7 +113,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 <div id="integrity-panel-${a.attempt_id}" class="hidden px-8 pb-6 space-y-2 border-t border-white/5 pt-4">
                     ${a.question_times.length === 0 ? '<p class="text-white/20 text-xs font-bold">No answers submitted yet.</p>' : a.question_times.map(qt => `
                         <div class="flex items-center justify-between gap-4 p-3 rounded-xl ${qt.is_outlier_fast ? 'bg-amber-500/10 border border-amber-500/20' : 'bg-white/5 border border-white/10'}">
-                            <p class="text-xs text-white/70 flex-grow truncate">${qt.question_text}</p>
+                            <p class="text-xs text-white/70 flex-grow truncate">${escapeHtml(qt.question_text)}</p>
                             <span class="text-[9px] font-black uppercase tracking-widest px-2 py-1 rounded-md ${qt.is_outlier_fast ? 'text-amber-400' : 'text-white/40'} shrink-0">
                                 ${qt.time_spent_seconds !== null ? `${qt.time_spent_seconds}s` : '—'} ${qt.is_outlier_fast ? '· fast' : ''}
                             </span>

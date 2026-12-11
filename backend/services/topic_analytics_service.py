@@ -16,7 +16,8 @@ class TopicAnalyticsService:
 
     @classmethod
     def get_weak_topics(cls, db: Session, student_id: str,
-                         threshold: float = None, min_samples: int = None) -> List[Dict]:
+                         threshold: float = None, min_samples: int = None,
+                         exam_owner_id: int = None) -> List[Dict]:
         threshold = cls.DEFAULT_THRESHOLD if threshold is None else threshold
         min_samples = cls.DEFAULT_MIN_SAMPLES if min_samples is None else min_samples
 
@@ -38,8 +39,11 @@ class TopicAnalyticsService:
             .filter(models.StudentAttempt.student_id == student_id)
             .filter(models.StudentAttempt.status == "graded")
             .filter(models.StudentAnswer.ai_score.isnot(None))  # excludes needs_manual_review answers
-            .all()
         )
+        if exam_owner_id is not None:
+            # A teacher looking at someone else's student only sees results on their own exams.
+            rows = rows.filter(models.Exam.user_id == exam_owner_id)
+        rows = rows.all()
 
         marks_by_type = {"mcq": "mcq_marks", "short": "short_marks", "long": "long_marks"}
         defaults = {"mcq": 1, "short": 4, "long": 10}
