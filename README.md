@@ -70,6 +70,27 @@ uvicorn main:app --reload
 
 Open index.html or run with live server
 
+## 🚀 Production notes (single uvicorn worker behind nginx)
+
+Environment variables the relaunch changes rely on:
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `ENVIRONMENT` | `development` | `production` refuses to start without a real `JWT_SECRET_KEY` and turns off `/docs`, `/redoc`, `/openapi.json` |
+| `JWT_SECRET_KEY` | _(none)_ | Long random string, e.g. `python -c "import secrets; print(secrets.token_urlsafe(48))"` |
+| `GENERATION_DAILY_LIMIT` | `20` | Generations per user per UTC day |
+| `GENERATION_COOLDOWN_SECONDS` | `5` | Minimum gap between a user's generations |
+| `MAX_UPLOAD_MB` | `20` | Per-file upload cap (also set nginx `client_max_body_size` a bit higher) |
+| `UPLOAD_DIR` | `backend/uploads` | Where uploads are stored |
+
+Run uvicorn with `--proxy-headers --forwarded-allow-ips=127.0.0.1` so the login rate limit sees real client IPs.
+Rate limits and generation counters live in memory, so keep **one** worker (or move them to Redis before scaling out).
+
+Existing databases need `backend/db/migrations/006_attempt_integrity.sql` (adds `student_attempts.grade_count`
+and a unique index on `student_answers(attempt_id, question_id)`); on Postgres apply it with `psql`.
+
+Tests: `cd backend && pip install pytest httpx && python -m pytest` (offline: temp SQLite, stubbed Gemini).
+
 ## 📌 Future Improvements
 
 * Answer key export
