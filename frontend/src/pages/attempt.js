@@ -333,6 +333,8 @@ document.addEventListener('DOMContentLoaded', () => {
         window.openStartAttemptModal(pending.examId, pending.code);
     };
     captureExamLinkFromUrl();
+    // Pasting a student link into a tab that is already open only changes the fragment (no reload).
+    window.addEventListener('hashchange', () => { captureExamLinkFromUrl(); window.resumePendingExamLink(); });
     // After the other controllers have finished their own start-up page selection.
     window.addEventListener('load', () => setTimeout(() => window.resumePendingExamLink(), 0));
 
