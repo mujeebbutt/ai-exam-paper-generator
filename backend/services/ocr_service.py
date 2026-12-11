@@ -3,7 +3,12 @@ from PIL import Image
 import io
 import os
 import logging
+import uuid
 from typing import List, Tuple
+
+# Same location routers/upload.py writes to. UPLOAD_DIR lets a server keep uploads on a data disk.
+_BACKEND_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+UPLOAD_DIR = os.environ.get("UPLOAD_DIR") or os.path.join(_BACKEND_DIR, "uploads")
 
 class OCRService:
     @staticmethod
@@ -42,10 +47,14 @@ class OCRService:
         Processes all files in a session directory.
         Returns (Combined Text, List of Images).
         """
-        # Portable path consistent with upload.py
-        BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        session_path = os.path.join(BASE_DIR, "uploads", session_id)
-        if not os.path.exists(session_path):
+        # session_id ends up in a filesystem path, so it must be a real uuid and nothing else
+        # (no "..", no slashes) — anything else is treated as "no such session".
+        try:
+            session_id = str(uuid.UUID(str(session_id)))
+        except (ValueError, TypeError, AttributeError):
+            return "", []
+        session_path = os.path.join(UPLOAD_DIR, session_id)
+        if not os.path.isdir(session_path):
             return "", []
             
         combined_text = ""
