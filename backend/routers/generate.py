@@ -57,14 +57,16 @@ async def generate_exam(request: GenerateRequest, background_tasks: BackgroundTa
     """
     _check_session_access(request.session_id, current_user, db)
     security.begin_generation(current_user.id)
+    image_sink = []
     try:
-        return await _run_generation(request, background_tasks, db, current_user)
+        return await _run_generation(request, background_tasks, db, current_user, image_sink)
     finally:
+        OCRService.close_images(image_sink)
         security.release_generation(current_user.id)
 
 
 async def _run_generation(request: GenerateRequest, background_tasks: BackgroundTasks, db: Session,
-                           current_user: models.User):
+                           current_user: models.User, image_sink: list):
     _t0 = time.perf_counter()  # TIMING-TEMP
     _tlog(_t0, "request_received(deps resolved)")  # TIMING-TEMP
     # ── 1. Calculate total questions needed ───────────────────────────────────
@@ -109,7 +111,9 @@ async def _run_generation(request: GenerateRequest, background_tasks: Background
     _tlog(_t0, "cache_check_done")  # TIMING-TEMP
     logging.warning(f"TIMING-TEMP cache | MISS (force_regenerate={request.force_regenerate}) session={request.session_id}")  # TIMING-TEMP
     # ── 3. Extract text & images ──────────────────────────────────────────────
-    full_text, images = OCRService.process_session_files(request.session_id)
+    # PDF/image parsing is blocking CPU/disk work: run it in a worker thread, not on the event loop.
+    full_text, images = await asyncio.to_thread(OCRService.process_session_files, request.session_id)
+    image_sink.extend(images)  # closed by the caller when the request ends
     _tlog(_t0, f"ocr_done chars={len(full_text)} imgs={len(images)}")  # TIMING-TEMP
 
     if not full_text and not images:
@@ -118,7 +122,7 @@ async def _run_generation(request: GenerateRequest, background_tasks: Background
     import os as _os  # TIMING-TEMP
     _embed_always = _os.environ.get("EMBED_ALWAYS") == "1"  # TIMING-TEMP
     if _embed_always and full_text:  # TIMING-TEMP
-        vector_store.store_document(request.session_id, full_text)  # TIMING-TEMP
+        await asyncio.to_thread(vector_store.store_document, request.session_id, full_text)  # TIMING-TEMP
     _tlog(_t0, "vector_store_store_done")  # TIMING-TEMP
 
     # ── 4. Build context ──────────────────────────────────────────────────────
@@ -129,9 +133,9 @@ async def _run_generation(request: GenerateRequest, background_tasks: Background
             logging.info("Using full text for generation context")
         else:
             if not _embed_always:  # TIMING-TEMP
-                vector_store.store_document(request.session_id, full_text)
+                await asyncio.to_thread(vector_store.store_document, request.session_id, full_text)
             query = f"Key concepts and topics for exam questions about {request.topic or 'the content'}"
-            context_chunks = vector_store.query(request.session_id, query, n_results=15)
+            context_chunks = await asyncio.to_thread(vector_store.query, request.session_id, query, 15)
             context_text = "\n".join(context_chunks)
             logging.info("Using RAG context (15 chunks) for generation")
     _tlog(_t0, f"context_built ctx_chars={len(context_text)}")  # TIMING-TEMP
@@ -355,9 +359,11 @@ async def regenerate_similar_exam(exam_id: int, background_tasks: BackgroundTask
     )
 
     security.begin_generation(current_user.id)
+    image_sink = []
     try:
-        return await _run_generation(practice_request, background_tasks, db, current_user)
+        return await _run_generation(practice_request, background_tasks, db, current_user, image_sink)
     finally:
+        OCRService.close_images(image_sink)
         security.release_generation(current_user.id)
 
 

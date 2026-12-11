@@ -1,25 +1,61 @@
+import asyncio
+import io
 import json
 import os
 import logging
+import random
 from dotenv import load_dotenv
 import re
 from typing import List, Union, Dict
 
 env_path = os.path.join(os.path.dirname(os.path.dirname(__file__)), ".env")
 load_dotenv(env_path, override=True)
+
 try:
     from google import genai
     from google.genai import types as genai_types
-    _USE_NEW_SDK = True
-except ImportError:
-    import google.generativeai as genai_legacy
-    _USE_NEW_SDK = False
+    from google.genai import errors as genai_errors
+except ImportError:  # pragma: no cover - only when google-genai isn't installed
+    genai = genai_types = genai_errors = None
+
+# gemini-2.5-flash-lite now answers 404 "no longer available to new users" on newer keys.
+DEFAULT_MODEL = "gemini-3.5-flash-lite"
+
+# What users see. Never the raw provider error, and never a hint about internal switches.
+MSG_BUSY = "The AI service is busy right now. Please try again in a minute."
+MSG_UNAVAILABLE = "Generation temporarily unavailable. Please try again in a few seconds."
+MSG_NOT_AVAILABLE = "Generation is not available right now."
+
+RETRY_STATUS_CODES = (429, 503)
+RETRY_DELAYS = (2, 4, 8)  # seconds, before jitter
+
+
+def _status_of(exc: Exception):
+    code = getattr(exc, "code", None) or getattr(exc, "status_code", None)
+    if isinstance(code, int):
+        return code
+    text = str(exc)
+    for marker, value in (("RESOURCE_EXHAUSTED", 429), ("UNAVAILABLE", 503)):
+        if marker in text:
+            return value
+    m = re.match(r"\s*(\d{3})\b", text)
+    return int(m.group(1)) if m else None
+
+
+def _image_to_part(img):
+    """PIL image -> PNG bytes part. CPU work, so it is run in a worker thread."""
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    return genai_types.Part.from_bytes(data=buf.getvalue(), mime_type="image/png")
+
 
 class LLMService:
-    def __init__(self, model_name: str = "gemini-2.5-flash"):
+    def __init__(self, model_name: str = None):
         self.api_key = os.getenv("GEMINI_API_KEY")
-        self.model_name = model_name
+        # GEMINI_MODEL lets the model be changed without a code change/redeploy of code.
+        self.model_name = model_name or os.getenv("GEMINI_MODEL") or DEFAULT_MODEL
         self.mock_mode = os.getenv("MOCK_MODE", "false").lower() == "true"
+        self.client = None
 
         if self.mock_mode:
             logging.info("LLMService initialized in MOCK MODE")
@@ -28,84 +64,54 @@ class LLMService:
         if not self.api_key:
             logging.error("GEMINI_API_KEY not found in environment variables!")
             return
+        if genai is None:
+            logging.error("google-genai is not installed; AI generation is unavailable.")
+            return
 
-        if _USE_NEW_SDK:
-            self.client = genai.Client(api_key=self.api_key)
-            logging.info("LLMService using google.genai (new SDK)")
-        else:
-            genai_legacy.configure(api_key=self.api_key)
-            self.model = genai_legacy.GenerativeModel(model_name)
-            logging.info("LLMService using google.generativeai (legacy SDK)")
+        self.client = genai.Client(api_key=self.api_key)
+        logging.info(f"LLMService using google-genai, model {self.model_name}")
 
     async def generate_response(self, prompt: str, system_prompt: str = "", images: List = None) -> str:
         """
-        Sends a prompt to Gemini API or returns mock data if MOCK_MODE is enabled.
+        Sends a prompt to Gemini (async client — never blocks the event loop) or returns mock data
+        if mock mode is on. Retries 429 and 503 with backoff. On failure returns a JSON string
+        {"error": "<friendly message>"} — raw provider errors are only logged.
         """
         if self.mock_mode:
             return self._get_mock_response(prompt)
 
-        if not self.api_key:
-            logging.error("Gemini API key is missing.")
-            return json.dumps({"error": "Generation is not available right now."})
+        if not self.api_key or self.client is None:
+            logging.error("Gemini is not configured (missing API key or SDK).")
+            return json.dumps({"error": MSG_NOT_AVAILABLE})
 
         try:
-            parts = []
-            if system_prompt:
-                parts.append(system_prompt)
-            parts.append(f"\n\nUser Request: {prompt}")
+            text = f"{system_prompt}\n\nUser Request: {prompt}" if system_prompt else f"User Request: {prompt}"
+            parts = [text]
             if images:
-                for img in images:
-                    parts.append(img)
+                # Encoding page images is CPU-bound: keep it off the event loop.
+                parts.extend(await asyncio.to_thread(lambda: [_image_to_part(img) for img in images]))
+            config = genai_types.GenerateContentConfig(response_mime_type="application/json")
 
-            import asyncio
-            from google.api_core.exceptions import ResourceExhausted
-
-            max_retries = 3
-            delays = [2, 4, 8]
-            
-            for attempt in range(max_retries + 1):
+            for attempt in range(len(RETRY_DELAYS) + 1):
                 try:
-                    import time as _time  # TIMING-TEMP
-                    _ts = _time.perf_counter()  # TIMING-TEMP
-                    logging.warning(f"TIMING-TEMP llm | attempt {attempt+1} sending, parts={len(parts)}, images={len(images) if images else 0}")  # TIMING-TEMP
-                    if _USE_NEW_SDK:
-                        config = genai_types.GenerateContentConfig(
-                            response_mime_type="application/json"
-                        )
-                        response = self.client.models.generate_content(
-                            model=self.model_name,
-                            contents=parts,
-                            config=config
-                        )
-                        logging.warning(f"TIMING-TEMP llm | attempt {attempt+1} Gemini returned in {_time.perf_counter()-_ts:.2f}s")  # TIMING-TEMP
-                        return response.text
-                    else:
-                        response = self.model.generate_content(
-                            parts,
-                            generation_config=genai_legacy.GenerationConfig(
-                                response_mime_type="application/json"
-                            )
-                        )
-                        return response.text
+                    response = await self.client.aio.models.generate_content(
+                        model=self.model_name, contents=parts, config=config)
+                    return response.text
                 except Exception as e:
-                    error_str = str(e)
-                    # Check if it's a 429 quota error
-                    if "429" in error_str or "ResourceExhausted" in error_str or "quota" in error_str.lower():
-                        if attempt < max_retries:
-                            logging.warning(f"Gemini API 429 Quota Error. Retrying in {delays[attempt]} seconds... (Attempt {attempt+1}/{max_retries})")
-                            await asyncio.sleep(delays[attempt])
+                    status = _status_of(e)
+                    if status in RETRY_STATUS_CODES:
+                        if attempt < len(RETRY_DELAYS):
+                            delay = RETRY_DELAYS[attempt] + random.uniform(0, 1)
+                            logging.warning(f"Gemini {status}; retry {attempt + 1}/{len(RETRY_DELAYS)} in {delay:.1f}s")
+                            await asyncio.sleep(delay)
                             continue
-                        else:
-                            logging.error("Gemini API rate limit exceeded after maximum retries.")
-                            return json.dumps({"error": "The AI service is busy right now. Please try again in a minute."})
-                    else:
-                        # For other errors, don't retry, just return
-                        logging.error(f"Gemini Generation Error: {e}")
-                        return json.dumps({"error": "Generation temporarily unavailable. Please try again in a few seconds."})
-
+                        logging.error(f"Gemini still returning {status} after {len(RETRY_DELAYS)} retries.")
+                        return json.dumps({"error": MSG_BUSY})
+                    logging.error(f"Gemini Generation Error: {e}")
+                    return json.dumps({"error": MSG_UNAVAILABLE})
         except Exception as e:
             logging.error(f"Gemini Setup Error: {e}")
-            return json.dumps({"error": "Generation temporarily unavailable. Please try again in a few seconds."})
+            return json.dumps({"error": MSG_UNAVAILABLE})
 
 
     def _get_mock_response(self, prompt: str) -> str:

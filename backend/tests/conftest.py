@@ -177,3 +177,18 @@ def code_for(exam_id: int) -> str:
         return s.query(models.Exam).filter_by(id=exam_id).first().share_code
     finally:
         s.close()
+
+
+@pytest.fixture(autouse=True)
+def _leave_no_logo_files():
+    """Uploaded logos land in backend/static/logos. Whatever a test adds there is removed
+    afterwards, and a test that tries to remove more than it added can't touch old files."""
+    logo_dir = os.path.join(BACKEND_DIR, "static", "logos")
+    os.makedirs(logo_dir, exist_ok=True)
+    before = set(os.listdir(logo_dir))
+    yield
+    for name in set(os.listdir(logo_dir)) - before:
+        path = os.path.join(logo_dir, name)
+        if os.path.isfile(path):
+            os.remove(path)
+    assert set(os.listdir(logo_dir)) == before, "a test left files in static/logos"

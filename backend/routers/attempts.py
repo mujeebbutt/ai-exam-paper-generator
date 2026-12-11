@@ -19,9 +19,12 @@ from services.analytics_service import AnalyticsService
 from routers.auth import get_current_user
 from utils import mcq
 from datetime import datetime
+import asyncio
 import logging
 import threading
 import secrets
+
+GRADING_CONCURRENCY = 3  # max simultaneous Gemini grading calls per attempt
 
 router = APIRouter()
 grading_service = GradingService()
@@ -332,30 +335,37 @@ async def grade_attempt(attempt_id: int, request: AttemptGradeRequest, backgroun
             if a.question.type.lower() in ("short", "long")
         ]
 
-        for answer in subjective_answers:
+        # Grade at most GRADING_CONCURRENCY answers at a time. Only the Gemini calls run
+        # concurrently; every DB write happens afterwards, in this task, on this session.
+        semaphore = asyncio.Semaphore(GRADING_CONCURRENCY)
+
+        async def _grade_one(answer):
             question = answer.question
             max_score = AttemptService.marks_for_question(exam, question)
+            async with semaphore:
+                # grade_answer() itself never raises, but wrap anyway so a truly unexpected
+                # failure still can't take down the whole batch.
+                try:
+                    return await grading_service.grade_answer(
+                        question=question.text,
+                        model_answer=question.answer,
+                        student_response=answer.student_response,
+                        max_score=max_score,
+                        strictness=strictness,
+                        grammar_check=request.grammar_check,
+                        marking_scheme=question.marking_scheme,
+                    )
+                except Exception as e:
+                    logging.error(f"Unexpected grading failure for question {question.id}: {e}", exc_info=True)
+                    return {
+                        "score": None, "max_score": max_score, "feedback": None, "missing": None,
+                        "grammar_notes": None, "needs_manual_review": True,
+                        "error": "Automatic grading failed for this answer; it needs manual review.",
+                    }
 
-            # Per-question isolation: grade_answer() itself never raises, but wrap anyway
-            # so a truly unexpected failure still can't take down the whole batch.
-            try:
-                result = await grading_service.grade_answer(
-                    question=question.text,
-                    model_answer=question.answer,
-                    student_response=answer.student_response,
-                    max_score=max_score,
-                    strictness=strictness,
-                    grammar_check=request.grammar_check,
-                    marking_scheme=question.marking_scheme,
-                )
-            except Exception as e:
-                logging.error(f"Unexpected grading failure for question {question.id}: {e}", exc_info=True)
-                result = {
-                    "score": None, "max_score": max_score, "feedback": None, "missing": None,
-                    "grammar_notes": None, "needs_manual_review": True,
-                    "error": "Automatic grading failed for this answer; it needs manual review.",
-                }
+        results = await asyncio.gather(*(_grade_one(a) for a in subjective_answers))
 
+        for answer, result in zip(subjective_answers, results):
             answer.ai_score = result.get("score")
             answer.ai_feedback = {
                 "feedback": result.get("feedback"),
