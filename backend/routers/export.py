@@ -5,23 +5,13 @@ from db import models
 import logging
 import shutil
 from services.export_service import ExportService
+from models.schemas import ExportRequest
 from pydantic import BaseModel
 from typing import List, Optional
 import os
 
 router = APIRouter()
 
-_LOGO_DIR = os.path.realpath(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "static", "logos"))
-
-
-def _is_own_logo(path: str) -> bool:
-    try:
-        return os.path.commonpath([os.path.realpath(path), _LOGO_DIR]) == _LOGO_DIR and os.path.isfile(path)
-    except ValueError:
-        return False
-# Removed global export_service instantiation to avoid stale objects
-
-from models.schemas import ExportRequest
 
 @router.post("/export")
 async def export_exam(request: ExportRequest, background_tasks: BackgroundTasks,
@@ -31,10 +21,8 @@ async def export_exam(request: ExportRequest, background_tasks: BackgroundTasks,
     """
     Generates and returns the exam file.
     """
-    # A logo may only be one of the files our own /upload-logo wrote — never an arbitrary
-    # server path (the old code handed branding.logo_path straight to the PDF/DOCX writers).
-    if request.branding and request.branding.logo_path and not _is_own_logo(request.branding.logo_path):
-        request.branding.logo_path = None
+    # branding.logo_path is only ever turned into a file via export_service.resolve_logo_path()
+    # (a name inside static/logos), so no client-supplied path reaches the PDF/DOCX writers.
     try:
         if request.format.lower() == 'pdf':
             file_path = await export_service.generate_pdf_file(

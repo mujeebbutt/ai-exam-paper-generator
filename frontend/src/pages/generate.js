@@ -1087,6 +1087,9 @@ document.addEventListener('DOMContentLoaded', () => {
                         <button onclick="window.openStartAttemptModal(${exam.id})" class="flex-grow py-4 rounded-2xl bg-primary/10 hover:bg-primary/20 border border-primary/20 text-primary text-[9px] font-black uppercase tracking-widest transition-all flex items-center justify-center gap-2">
                             <span class="material-symbols-outlined text-sm">edit_note</span> Take Exam
                         </button>
+                        <button onclick="copyStudentLink(${index}, this)" title="Copy a link students can open to take this exam" class="py-4 px-5 rounded-2xl bg-white/5 hover:bg-white/10 border border-white/10 text-white text-[9px] font-black uppercase tracking-widest transition-all flex items-center justify-center gap-2">
+                            <span class="material-symbols-outlined text-sm">link</span> Copy student link
+                        </button>
                     </div>
                 </div>
             `).join('');
@@ -1122,6 +1125,22 @@ document.addEventListener('DOMContentLoaded', () => {
         showAIMessage(`📄 Loaded exam: ${exam.title || 'Untitled'}`);
     };
 
+    // Teacher's "Copy student link": site address + #take=<id>.<share code>. The code sits in the
+    // URL fragment, so it is never sent to a server or written to access logs.
+    window.copyStudentLink = async (index, btn) => {
+        const exam = state.currentExams[index];
+        if (!exam || !exam.share_code) { showAIError('❌ This exam has no share code yet. Reload the Library and try again.'); return; }
+        const link = `${location.origin}${location.pathname}#take=${exam.id}.${exam.share_code}`;
+        try {
+            await navigator.clipboard.writeText(link);
+        } catch (e) {
+            window.prompt('Copy this student link:', link); // clipboard blocked (e.g. plain http): let them copy by hand
+        }
+        const label = btn && btn.lastChild;
+        if (label) { const old = label.textContent; label.textContent = ' Link copied!'; setTimeout(() => { label.textContent = old; }, 2000); }
+        showAIMessage('🔗 Student link copied. Anyone with a UstadExam account who opens it can take this exam.');
+    };
+
     window.deleteExam = (id, sessionId, event) => {
         if (event) event.stopPropagation();
         
@@ -1132,6 +1151,12 @@ document.addEventListener('DOMContentLoaded', () => {
         
         const confirmBtn = document.getElementById('confirm-delete-btn');
         if (!confirmBtn) return;
+        // Reset the dialog (a previous "can't delete" message may still be showing in it).
+        const titleEl = document.getElementById('delete-confirm-title');
+        const textEl = document.getElementById('delete-confirm-text');
+        if (titleEl) titleEl.textContent = 'Delete Exam?';
+        if (textEl) textEl.textContent = 'This action is permanent and cannot be undone.';
+        confirmBtn.style.display = '';
         
         confirmBtn.onclick = async () => {
             try {
@@ -1148,6 +1173,14 @@ document.addEventListener('DOMContentLoaded', () => {
                     headers: authHeaders()
                 });
                 
+                if (response.status === 409) {
+                    // Exam has student attempts: explain it right in the dialog instead of a generic error.
+                    const errData = await response.json().catch(() => ({}));
+                    if (titleEl) titleEl.textContent = "Can't delete this exam";
+                    if (textEl) textEl.textContent = errData.detail || "Students have already attempted this exam, so it can't be deleted.";
+                    confirmBtn.style.display = 'none';
+                    return;
+                }
                 if (!response.ok) {
                     const errData = await response.json().catch(() => ({}));
                     throw new Error(errData.detail || "Delete failed");

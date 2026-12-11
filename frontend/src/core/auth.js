@@ -217,6 +217,7 @@ document.addEventListener('DOMContentLoaded', () => {
             setSession(data.access_token, data.user);
             updateNavForAuthState();
             window.switchPage('generate');
+            if (window.resumePendingExamLink) window.resumePendingExamLink();
         } catch (err) {
             console.error('Register error:', err);
             if (errorEl) { errorEl.textContent = `❌ ${err.message}`; errorEl.classList.remove('hidden'); }
@@ -239,6 +240,7 @@ document.addEventListener('DOMContentLoaded', () => {
             setSession(data.access_token, data.user);
             updateNavForAuthState();
             window.switchPage('generate');
+            if (window.resumePendingExamLink) window.resumePendingExamLink();
         } catch (err) {
             console.error('Login error:', err);
             if (errorEl) { errorEl.textContent = `❌ ${err.message}`; errorEl.classList.remove('hidden'); }
@@ -417,6 +419,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 gtag('event', 'sign_up', { method: 'Google' });
             }
             window.switchPage('generate');
+            if (window.resumePendingExamLink) window.resumePendingExamLink();
         } catch (err) {
             console.error('Google sign-in error:', err);
             showAuthToast(err.message || 'Google sign-in failed.');

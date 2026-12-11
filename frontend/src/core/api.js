@@ -93,12 +93,13 @@ async function exportExamApi(payload) {
 
 // --- Exam-Taking & AI Grading API ---
 
-async function startAttemptApi(examId, studentId) {
+async function startAttemptApi(examId, shareCode) {
     const response = await fetch(`${API_BASE}/attempts/start`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...authHeaders() },
-        // The server takes the student from the login token; studentId is no longer sent.
-        body: JSON.stringify({ exam_id: examId })
+        // The student comes from the login token. shareCode is the code from the teacher's student
+        // link; the exam owner doesn't need one.
+        body: JSON.stringify({ exam_id: examId, share_code: shareCode || null })
     });
     if (!response.ok) {
         const errorData = await response.json().catch(() => ({}));

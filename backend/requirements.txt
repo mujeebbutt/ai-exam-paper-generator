@@ -18,7 +18,8 @@ python-dotenv
 weasyprint
 ollama
 aiohttp
-fpdf
+fpdf2>=2.8.1
+uharfbuzz
 
 bcrypt
 PyJWT

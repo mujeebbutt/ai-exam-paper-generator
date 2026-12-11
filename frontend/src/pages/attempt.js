@@ -209,8 +209,9 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     // --- Entry point: Start Attempt Modal ---
-    window.openStartAttemptModal = (examId) => {
+    window.openStartAttemptModal = (examId, shareCode) => {
         attemptState.pendingExamId = examId;
+        attemptState.pendingShareCode = shareCode || null;
         const modal = document.getElementById('start-attempt-modal');
         const input = document.getElementById('start-attempt-student-id');
         const errorEl = document.getElementById('start-attempt-error');
@@ -245,6 +246,7 @@ document.addEventListener('DOMContentLoaded', () => {
         const modal = document.getElementById('start-attempt-modal');
         if (modal) modal.style.display = 'none';
         attemptState.pendingExamId = null;
+        attemptState.pendingShareCode = null;
     };
 
     window.confirmStartAttempt = async () => {
@@ -269,7 +271,7 @@ document.addEventListener('DOMContentLoaded', () => {
             if (btn) { btn.disabled = true; btn.innerHTML = '<span class="animate-spin material-symbols-outlined text-sm">sync</span>'; }
             sessionStorage.setItem(STUDENT_ID_KEY, studentId);
 
-            const data = await startAttemptApi(attemptState.pendingExamId, studentId);
+            const data = await startAttemptApi(attemptState.pendingExamId, attemptState.pendingShareCode);
 
             attemptState.examId = data.exam_id;
             attemptState.attemptId = data.attempt_id;
@@ -307,6 +309,32 @@ document.addEventListener('DOMContentLoaded', () => {
             if (btn) { btn.disabled = false; btn.innerHTML = '<span class="material-symbols-outlined text-xl">play_arrow</span> Begin Exam'; }
         }
     };
+
+    // --- Student link: <site>/#take=<examId>.<shareCode> ---
+    // The code lives in the URL fragment, which browsers never send to the server (not in access
+    // logs, not in Referer). It is parked in sessionStorage so it survives the sign-in step, then
+    // used once to open the normal start-attempt flow.
+    const PENDING_LINK_KEY = 'pending_exam_link';
+    function captureExamLinkFromUrl() {
+        const m = /^#take=(\d+)\.([A-Za-z0-9_-]{6,64})$/.exec(location.hash || '');
+        if (!m) return;
+        sessionStorage.setItem(PENDING_LINK_KEY, JSON.stringify({ examId: Number(m[1]), code: m[2] }));
+        history.replaceState(null, '', location.pathname + location.search);
+    }
+    window.resumePendingExamLink = () => {
+        let pending = null;
+        try { pending = JSON.parse(sessionStorage.getItem(PENDING_LINK_KEY) || 'null'); } catch (e) { /* ignore */ }
+        if (!pending) return;
+        if (!window.isAuthenticated || !window.isAuthenticated()) {
+            if (window.switchPage) window.switchPage('login'); // link is kept; resumed right after sign-in
+            return;
+        }
+        sessionStorage.removeItem(PENDING_LINK_KEY);
+        window.openStartAttemptModal(pending.examId, pending.code);
+    };
+    captureExamLinkFromUrl();
+    // After the other controllers have finished their own start-up page selection.
+    window.addEventListener('load', () => setTimeout(() => window.resumePendingExamLink(), 0));
 
     // --- Page Navigation ---
     function enterAttemptPage() {
