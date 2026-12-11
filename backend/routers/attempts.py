@@ -1,5 +1,6 @@
 from fastapi import APIRouter, HTTPException, Depends, BackgroundTasks
 from sqlalchemy.orm import Session
+from sqlalchemy.exc import IntegrityError
 from db.database import get_db
 from db import models
 from models.schemas import (
@@ -14,11 +15,52 @@ from services.grading_service import GradingService
 from services.topic_analytics_service import TopicAnalyticsService
 from services.integrity_service import IntegrityService
 from services.analytics_service import AnalyticsService
+from routers.auth import get_current_user
 from datetime import datetime
 import logging
+import threading
 
 router = APIRouter()
 grading_service = GradingService()
+
+# Total AI grading runs per attempt: the first one plus up to 3 re-grades by the exam owner.
+MAX_GRADINGS_PER_ATTEMPT = 4
+_grading_in_flight: set = set()   # attempt ids being graded right now (single uvicorn worker)
+_grading_lock = threading.Lock()
+
+
+def _owns_exam(user: models.User, exam: models.Exam) -> bool:
+    return exam is not None and exam.user_id is not None and exam.user_id == user.id
+
+
+def _is_attempt_student(user: models.User, attempt: models.StudentAttempt) -> bool:
+    return (attempt.student_id or "").lower() == (user.email or "").lower()
+
+
+def _get_attempt_or_404(db: Session, attempt_id: int, user: models.User, *, student_only: bool = False):
+    """Loads an attempt the caller may see: the student who took it or (unless student_only) the
+    owner of its exam. Anyone else gets the same 404 as a missing attempt."""
+    attempt = db.query(models.StudentAttempt).filter(models.StudentAttempt.id == attempt_id).first()
+    if attempt is not None:
+        if _is_attempt_student(user, attempt) or (not student_only and _owns_exam(user, attempt.exam)):
+            return attempt
+    raise HTTPException(status_code=404, detail="Attempt not found.")
+
+
+def _attempt_detail(attempt: models.StudentAttempt) -> AttemptDetail:
+    exam = attempt.exam
+    return AttemptDetail(
+        id=attempt.id,
+        exam_id=attempt.exam_id,
+        exam_title=exam.title if exam else None,
+        student_id=attempt.student_id,
+        status=attempt.status,
+        started_at=attempt.started_at,
+        submitted_at=attempt.submitted_at,
+        total_score=attempt.total_score,
+        max_score=attempt.max_score,
+        answers=[_build_answer_out(a, a.question, exam, attempt.status) for a in attempt.answers],
+    )
 
 
 def _check_mcq_correct(question: models.Question, response: str) -> bool:
@@ -59,7 +101,8 @@ def _build_answer_out(answer: models.StudentAnswer, question: models.Question, e
 
 
 @router.post("/attempts/start", response_model=AttemptStartResponse)
-def start_attempt(request: AttemptStartRequest, db: Session = Depends(get_db)):
+def start_attempt(request: AttemptStartRequest, db: Session = Depends(get_db),
+                  current_user: models.User = Depends(get_current_user)):
     exam = db.query(models.Exam).filter(models.Exam.id == request.exam_id).first()
     if not exam:
         raise HTTPException(status_code=404, detail="Exam not found.")
@@ -72,7 +115,8 @@ def start_attempt(request: AttemptStartRequest, db: Session = Depends(get_db)):
 
         attempt = models.StudentAttempt(
             exam_id=exam.id,
-            student_id=request.student_id,
+            # Always the logged-in user — never taken from the request.
+            student_id=current_user.email,
             status="in_progress",
             max_score=exam.total_marks,
         )
@@ -110,26 +154,44 @@ def start_attempt(request: AttemptStartRequest, db: Session = Depends(get_db)):
 
 
 @router.post("/attempts/{attempt_id}/submit", response_model=AttemptSubmitResponse)
-def submit_attempt(attempt_id: int, request: AttemptSubmitRequest, db: Session = Depends(get_db)):
-    attempt = db.query(models.StudentAttempt).filter(models.StudentAttempt.id == attempt_id).first()
-    if not attempt:
-        raise HTTPException(status_code=404, detail="Attempt not found.")
+def submit_attempt(attempt_id: int, request: AttemptSubmitRequest, db: Session = Depends(get_db),
+                   current_user: models.User = Depends(get_current_user)):
+    attempt = _get_attempt_or_404(db, attempt_id, current_user, student_only=True)
     if attempt.status != "in_progress":
-        raise HTTPException(status_code=400, detail=f"This attempt is already '{attempt.status}' and cannot be resubmitted.")
+        raise HTTPException(status_code=409, detail=f"This attempt is already '{attempt.status}' and cannot be resubmitted.")
 
     if not request.answers:
         raise HTTPException(status_code=400, detail="No answers submitted.")
 
     try:
         exam = attempt.exam
+        now = datetime.utcnow()
+
+        # Claim the attempt atomically: the UPDATE only matches while it is still in_progress, so
+        # when several submits race, exactly one sees rowcount == 1 and the rest get a 409. The
+        # answers below are written in the same transaction, so a failure rolls the claim back.
+        claimed = (
+            db.query(models.StudentAttempt)
+            .filter(models.StudentAttempt.id == attempt.id, models.StudentAttempt.status == "in_progress")
+            .update({"status": "submitted", "submitted_at": now}, synchronize_session=False)
+        )
+        if claimed != 1:
+            db.rollback()
+            raise HTTPException(status_code=409, detail="This attempt has already been submitted.")
+
+        questions_by_id = {
+            q.id: q for q in db.query(models.Question).filter(models.Question.exam_id == exam.id).all()
+        }
         mcq_graded = 0
         pending_ai = 0
         mcq_score_total = 0.0
+        seen_questions = set()
 
         for ans in request.answers:
-            question = db.query(models.Question).filter(models.Question.id == ans.question_id).first()
-            if not question or question.exam_id != exam.id:
-                continue  # ignore answers for questions that don't belong to this exam
+            question = questions_by_id.get(ans.question_id)
+            if question is None or ans.question_id in seen_questions:
+                continue  # not part of this exam, or the same question sent twice
+            seen_questions.add(ans.question_id)
 
             student_answer = models.StudentAnswer(
                 attempt_id=attempt.id,
@@ -155,10 +217,10 @@ def submit_attempt(attempt_id: int, request: AttemptSubmitRequest, db: Session =
             db.add(student_answer)
 
         attempt.status = "submitted"
-        attempt.submitted_at = datetime.utcnow()
+        attempt.submitted_at = now
         attempt.total_score = mcq_score_total  # subjective scores added once /grade runs
 
-        seconds_taken = (attempt.submitted_at - attempt.started_at).total_seconds()
+        seconds_taken = (now - attempt.started_at).total_seconds()
         attempt.flagged_fast_submission = AttemptService.is_fast_submission(
             exam, len(request.answers), seconds_taken
         )
@@ -173,6 +235,9 @@ def submit_attempt(attempt_id: int, request: AttemptSubmitRequest, db: Session =
         )
     except HTTPException:
         raise
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(status_code=409, detail="This attempt has already been submitted.")
     except Exception as e:
         db.rollback()
         logging.error(f"Failed to submit attempt {attempt_id}: {e}", exc_info=True)
@@ -180,10 +245,11 @@ def submit_attempt(attempt_id: int, request: AttemptSubmitRequest, db: Session =
 
 
 @router.post("/attempts/{attempt_id}/grade", response_model=AttemptDetail)
-async def grade_attempt(attempt_id: int, request: AttemptGradeRequest, background_tasks: BackgroundTasks, db: Session = Depends(get_db)):
-    attempt = db.query(models.StudentAttempt).filter(models.StudentAttempt.id == attempt_id).first()
-    if not attempt:
-        raise HTTPException(status_code=404, detail="Attempt not found.")
+async def grade_attempt(attempt_id: int, request: AttemptGradeRequest, background_tasks: BackgroundTasks,
+                        db: Session = Depends(get_db), current_user: models.User = Depends(get_current_user)):
+    attempt = _get_attempt_or_404(db, attempt_id, current_user)
+    is_owner = _owns_exam(current_user, attempt.exam)
+
     if attempt.status not in ("submitted", "graded"):
         raise HTTPException(status_code=400, detail="This attempt must be submitted before it can be graded.")
 
@@ -191,106 +257,127 @@ async def grade_attempt(attempt_id: int, request: AttemptGradeRequest, backgroun
     if strictness not in ("easy", "medium", "hard"):
         raise HTTPException(status_code=400, detail="strictness must be one of: easy, medium, hard.")
 
-    exam = attempt.exam
-    subjective_answers = [
-        a for a in attempt.answers
-        if a.question.type.lower() in ("short", "long")
-    ]
+    # Grading costs real money, so it runs once. A student asking again just gets the stored
+    # result back; only the exam owner can trigger a re-grade, and only a few times.
+    if attempt.status == "graded" and not is_owner:
+        return _attempt_detail(attempt)
+    seen_count = attempt.grade_count or 0
+    if seen_count >= MAX_GRADINGS_PER_ATTEMPT:
+        raise HTTPException(status_code=429, detail="This attempt has reached its limit of AI gradings.")
 
-    for answer in subjective_answers:
-        question = answer.question
-        max_score = AttemptService.marks_for_question(exam, question)
+    with _grading_lock:
+        if attempt.id in _grading_in_flight:
+            raise HTTPException(status_code=409, detail="This attempt is already being graded.")
+        _grading_in_flight.add(attempt.id)
+    try:
+        # Count this run up front, guarded on the value we saw, so two racing requests can't
+        # both start a grading.
+        claimed = (
+            db.query(models.StudentAttempt)
+            .filter(models.StudentAttempt.id == attempt.id, models.StudentAttempt.grade_count == seen_count)
+            .update({"grade_count": seen_count + 1}, synchronize_session=False)
+        )
+        db.commit()
+        if claimed != 1:
+            raise HTTPException(status_code=409, detail="This attempt is already being graded.")
+        db.refresh(attempt)
 
-        # Per-question isolation: grade_answer() itself never raises, but wrap anyway
-        # so a truly unexpected failure still can't take down the whole batch.
-        try:
-            result = await grading_service.grade_answer(
-                question=question.text,
-                model_answer=question.answer,
-                student_response=answer.student_response,
-                max_score=max_score,
-                strictness=strictness,
-                grammar_check=request.grammar_check,
-                marking_scheme=question.marking_scheme,
-            )
-        except Exception as e:
-            logging.error(f"Unexpected grading failure for question {question.id}: {e}", exc_info=True)
-            result = {
-                "score": None, "max_score": max_score, "feedback": None, "missing": None,
-                "grammar_notes": None, "needs_manual_review": True, "error": str(e),
+        exam = attempt.exam
+        subjective_answers = [
+            a for a in attempt.answers
+            if a.question.type.lower() in ("short", "long")
+        ]
+
+        for answer in subjective_answers:
+            question = answer.question
+            max_score = AttemptService.marks_for_question(exam, question)
+
+            # Per-question isolation: grade_answer() itself never raises, but wrap anyway
+            # so a truly unexpected failure still can't take down the whole batch.
+            try:
+                result = await grading_service.grade_answer(
+                    question=question.text,
+                    model_answer=question.answer,
+                    student_response=answer.student_response,
+                    max_score=max_score,
+                    strictness=strictness,
+                    grammar_check=request.grammar_check,
+                    marking_scheme=question.marking_scheme,
+                )
+            except Exception as e:
+                logging.error(f"Unexpected grading failure for question {question.id}: {e}", exc_info=True)
+                result = {
+                    "score": None, "max_score": max_score, "feedback": None, "missing": None,
+                    "grammar_notes": None, "needs_manual_review": True,
+                    "error": "Automatic grading failed for this answer; it needs manual review.",
+                }
+
+            answer.ai_score = result.get("score")
+            answer.ai_feedback = {
+                "feedback": result.get("feedback"),
+                "missing": result.get("missing"),
+                "rubric_criteria": result.get("rubric_criteria"),
+                "content_score": result.get("content_score"),
+                "grammar_deduction": result.get("grammar_deduction"),
+                "grammar_notes": result.get("grammar_notes"),
+                "needs_manual_review": result.get("needs_manual_review", False),
+                "error": result.get("error"),
             }
+            answer.strictness_used = strictness
+            answer.grammar_check_enabled = request.grammar_check
+            db.add(answer)
 
-        answer.ai_score = result.get("score")
-        answer.ai_feedback = {
-            "feedback": result.get("feedback"),
-            "missing": result.get("missing"),
-            "rubric_criteria": result.get("rubric_criteria"),
-            "content_score": result.get("content_score"),
-            "grammar_deduction": result.get("grammar_deduction"),
-            "grammar_notes": result.get("grammar_notes"),
-            "needs_manual_review": result.get("needs_manual_review", False),
-            "error": result.get("error"),
-        }
-        answer.strictness_used = strictness
-        answer.grammar_check_enabled = request.grammar_check
-        db.add(answer)
-
-    # Recompute total from every scored answer (MCQ + now-graded subjective).
-    # Answers still needing manual review (ai_score is None) are excluded from
-    # the running total rather than counted as zero.
-    db.flush()
-    all_answers = attempt.answers
-    attempt.total_score = sum(a.ai_score for a in all_answers if a.ai_score is not None)
-    attempt.status = "graded"
-    db.commit()
-    db.refresh(attempt)
+        # Recompute total from every scored answer (MCQ + now-graded subjective).
+        # Answers still needing manual review (ai_score is None) are excluded from
+        # the running total rather than counted as zero.
+        db.flush()
+        all_answers = attempt.answers
+        attempt.total_score = sum(a.ai_score for a in all_answers if a.ai_score is not None)
+        attempt.status = "graded"
+        db.commit()
+        db.refresh(attempt)
+    except HTTPException:
+        raise
+    except Exception as e:
+        db.rollback()
+        logging.error(f"Failed to grade attempt {attempt_id}: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail="Could not grade the attempt. Please try again.")
+    finally:
+        with _grading_lock:
+            _grading_in_flight.discard(attempt.id)
 
     background_tasks.add_task(AnalyticsService.send_event, request.ga_client_id,
                                "grading_completed", {"exam_id": attempt.exam_id})
 
-    return AttemptDetail(
-        id=attempt.id,
-        exam_id=attempt.exam_id,
-        exam_title=exam.title,
-        student_id=attempt.student_id,
-        status=attempt.status,
-        started_at=attempt.started_at,
-        submitted_at=attempt.submitted_at,
-        total_score=attempt.total_score,
-        max_score=attempt.max_score,
-        answers=[_build_answer_out(a, a.question, exam, attempt.status) for a in attempt.answers],
-    )
+    return _attempt_detail(attempt)
 
 
 @router.get("/attempts/{attempt_id}", response_model=AttemptDetail)
-def get_attempt(attempt_id: int, db: Session = Depends(get_db)):
-    attempt = db.query(models.StudentAttempt).filter(models.StudentAttempt.id == attempt_id).first()
-    if not attempt:
-        raise HTTPException(status_code=404, detail="Attempt not found.")
+def get_attempt(attempt_id: int, db: Session = Depends(get_db),
+                current_user: models.User = Depends(get_current_user)):
+    return _attempt_detail(_get_attempt_or_404(db, attempt_id, current_user))
 
-    exam = attempt.exam
-    return AttemptDetail(
-        id=attempt.id,
-        exam_id=attempt.exam_id,
-        exam_title=exam.title if exam else None,
-        student_id=attempt.student_id,
-        status=attempt.status,
-        started_at=attempt.started_at,
-        submitted_at=attempt.submitted_at,
-        total_score=attempt.total_score,
-        max_score=attempt.max_score,
-        answers=[_build_answer_out(a, a.question, exam, attempt.status) for a in attempt.answers],
-    )
+
+def _student_view_scope(db: Session, student_id: str, user: models.User):
+    """Which exams' attempts the caller may see for `student_id`: all of them for the student
+    themself, otherwise only attempts on exams the caller owns (403 if there are none)."""
+    if (student_id or "").lower() == (user.email or "").lower():
+        return None
+    owned = db.query(models.StudentAttempt.id).join(models.Exam, models.StudentAttempt.exam_id == models.Exam.id).filter(
+        models.StudentAttempt.student_id == student_id, models.Exam.user_id == user.id).first()
+    if owned is None:
+        raise HTTPException(status_code=403, detail="You do not have access to this student's records.")
+    return user.id
 
 
 @router.get("/students/{student_id}/attempts", response_model=list[AttemptSummary])
-def get_student_attempts(student_id: str, db: Session = Depends(get_db)):
-    attempts = (
-        db.query(models.StudentAttempt)
-        .filter(models.StudentAttempt.student_id == student_id)
-        .order_by(models.StudentAttempt.started_at.desc())
-        .all()
-    )
+def get_student_attempts(student_id: str, db: Session = Depends(get_db),
+                         current_user: models.User = Depends(get_current_user)):
+    owner_scope = _student_view_scope(db, student_id, current_user)
+    query = db.query(models.StudentAttempt).filter(models.StudentAttempt.student_id == student_id)
+    if owner_scope is not None:
+        query = query.join(models.Exam, models.StudentAttempt.exam_id == models.Exam.id).filter(models.Exam.user_id == owner_scope)
+    attempts = query.order_by(models.StudentAttempt.started_at.desc()).all()
     return [
         AttemptSummary(
             id=a.id,
@@ -308,20 +395,22 @@ def get_student_attempts(student_id: str, db: Session = Depends(get_db)):
 
 
 @router.get("/students/{student_id}/weak-topics", response_model=WeakTopicsResponse)
-def get_weak_topics(student_id: str, threshold: float = 60.0, min_samples: int = 2, db: Session = Depends(get_db)):
+def get_weak_topics(student_id: str, threshold: float = 60.0, min_samples: int = 2, db: Session = Depends(get_db),
+                    current_user: models.User = Depends(get_current_user)):
     if not (0 <= threshold <= 100):
         raise HTTPException(status_code=400, detail="threshold must be between 0 and 100.")
-    topics = TopicAnalyticsService.get_weak_topics(db, student_id, threshold=threshold, min_samples=min_samples)
+    owner_scope = _student_view_scope(db, student_id, current_user)
+    topics = TopicAnalyticsService.get_weak_topics(db, student_id, threshold=threshold, min_samples=min_samples,
+                                                   exam_owner_id=owner_scope)
     return WeakTopicsResponse(student_id=student_id, threshold=threshold, topics=topics)
 
 
 # --- Phase 4: Anti-Cheat & Integrity Logging ---
 
 @router.post("/attempts/{attempt_id}/integrity-events", response_model=IntegrityEventOut)
-def log_integrity_event(attempt_id: int, request: IntegrityEventCreate, db: Session = Depends(get_db)):
-    attempt = db.query(models.StudentAttempt).filter(models.StudentAttempt.id == attempt_id).first()
-    if not attempt:
-        raise HTTPException(status_code=404, detail="Attempt not found.")
+def log_integrity_event(attempt_id: int, request: IntegrityEventCreate, db: Session = Depends(get_db),
+                        current_user: models.User = Depends(get_current_user)):
+    attempt = _get_attempt_or_404(db, attempt_id, current_user, student_only=True)
     if request.event_type not in ("tab_switch", "focus_loss"):
         raise HTTPException(status_code=400, detail="event_type must be 'tab_switch' or 'focus_loss'.")
 
@@ -335,12 +424,13 @@ def log_integrity_event(attempt_id: int, request: IntegrityEventCreate, db: Sess
 
 
 @router.get("/exams/{exam_id}/attempts/integrity", response_model=list[AttemptIntegritySummary])
-def get_exam_integrity(exam_id: int, db: Session = Depends(get_db)):
+def get_exam_integrity(exam_id: int, db: Session = Depends(get_db),
+                       current_user: models.User = Depends(get_current_user)):
     """
-    Admin/teacher-only: every attempt on this exam with its integrity signals (tab-switch/
+    Exam owner only: every attempt on this exam with its integrity signals (tab-switch/
     focus-loss counts, fast-submission flag, per-question time outliers). Purely informational.
     """
-    exam = db.query(models.Exam).filter(models.Exam.id == exam_id).first()
+    exam = db.query(models.Exam).filter(models.Exam.id == exam_id, models.Exam.user_id == current_user.id).first()
     if not exam:
         raise HTTPException(status_code=404, detail="Exam not found.")
 

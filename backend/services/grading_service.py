@@ -110,5 +110,5 @@ class GradingService:
             }
         except Exception as e:
             logging.error(f"Grading error (marked for manual review): {e}", exc_info=True)
-            fallback["error"] = str(e)
+            fallback["error"] = "Automatic grading failed for this answer; it needs manual review."
             return fallback

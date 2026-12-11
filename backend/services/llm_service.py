@@ -45,7 +45,8 @@ class LLMService:
             return self._get_mock_response(prompt)
 
         if not self.api_key:
-            return json.dumps({"error": "Gemini API key is missing."})
+            logging.error("Gemini API key is missing.")
+            return json.dumps({"error": "Generation is not available right now."})
 
         try:
             parts = []
@@ -96,11 +97,11 @@ class LLMService:
                             continue
                         else:
                             logging.error("Gemini API rate limit exceeded after maximum retries.")
-                            return json.dumps({"error": "Gemini API Quota Exceeded. You have hit your rate limit. Please wait, or enable MOCK_MODE=true in backend/.env to continue testing."})
+                            return json.dumps({"error": "The AI service is busy right now. Please try again in a minute."})
                     else:
                         # For other errors, don't retry, just return
                         logging.error(f"Gemini Generation Error: {e}")
-                        return json.dumps({"error": str(e)})
+                        return json.dumps({"error": "Generation temporarily unavailable. Please try again in a few seconds."})
 
         except Exception as e:
             logging.error(f"Gemini Setup Error: {e}")

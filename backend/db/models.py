@@ -1,4 +1,4 @@
-from sqlalchemy import Column, Integer, String, Text, DateTime, ForeignKey, JSON, Boolean, Float
+from sqlalchemy import Column, Integer, String, Text, DateTime, ForeignKey, JSON, Boolean, Float, UniqueConstraint
 from sqlalchemy.orm import relationship
 from datetime import datetime
 from db.database import Base
@@ -91,6 +91,7 @@ class StudentAttempt(Base):
     total_score = Column(Float, nullable=True)
     max_score = Column(Float, nullable=True)
     flagged_fast_submission = Column(Boolean, default=False) # set at submit time — see AttemptService.is_fast_submission
+    grade_count = Column(Integer, nullable=False, default=0, server_default="0") # how many AI grading runs this attempt has had (initial + owner re-grades), capped in routers/attempts.py
 
     exam = relationship("Exam")
     answers = relationship("StudentAnswer", back_populates="attempt", cascade="all, delete-orphan")
@@ -98,6 +99,8 @@ class StudentAttempt(Base):
 
 class StudentAnswer(Base):
     __tablename__ = "student_answers"
+    # One answer row per question per attempt — the database-level backstop for double submits.
+    __table_args__ = (UniqueConstraint("attempt_id", "question_id", name="uq_student_answers_attempt_question"),)
 
     id = Column(Integer, primary_key=True, index=True)
     attempt_id = Column(Integer, ForeignKey("student_attempts.id"), nullable=False, index=True)

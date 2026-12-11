@@ -1,5 +1,7 @@
 from fastapi import APIRouter, HTTPException, Depends, BackgroundTasks
-from routers.auth import get_current_user_optional
+from routers.auth import get_current_user
+from routers.upload import session_owner_id
+from services import security
 from models.schemas import GenerateRequest, SectionConfig, BrandingInfo, StudentInfo
 from services.vector_store import VectorStore
 from services.llm_service import LLMService
@@ -16,34 +18,54 @@ from typing import List, Optional
 import json
 import logging
 import asyncio
-from datetime import datetime
+from datetime import datetime, timezone
 import time
 
 router = APIRouter()
 vector_store = VectorStore()
 llm_service = LLMService()
 
-# In-memory dictionary to track request timestamps for spam prevention
-_request_timestamps = {}
+GENERIC_GENERATION_ERROR = "Something went wrong while generating the exam. Please try again."
+
+
+def _check_session_access(session_id: str, user: models.User, db: Session):
+    """An upload session may only be generated from by the user who uploaded it (or who already
+    generated an exam from it). Same 403 whether the session exists or not."""
+    owner = session_owner_id(session_id)
+    if owner == user.id:
+        return
+    if owner is None and db.query(models.Exam.id).filter(
+            models.Exam.session_id == session_id, models.Exam.user_id == user.id).first():
+        return
+    raise HTTPException(status_code=403, detail="You do not have access to these uploaded files.")
+
+
+def _generations_today_in_db(db: Session, user_id: int) -> int:
+    midnight = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0, tzinfo=None)
+    return db.query(models.Exam.id).filter(models.Exam.user_id == user_id, models.Exam.created_at >= midnight).count()
 
 def _tlog(t0, step):  # TIMING-TEMP
     logging.warning(f"TIMING-TEMP generate | {step:<28} | +{time.perf_counter() - t0:7.2f}s since request start")  # TIMING-TEMP
 
 @router.post("/generate")
 async def generate_exam(request: GenerateRequest, background_tasks: BackgroundTasks, db: Session = Depends(get_db),
-                         current_user: models.User = Depends(get_current_user_optional)):
+                         current_user: models.User = Depends(get_current_user)):
     """
     Single-phase AI generation with dynamic sections and strict counts.
+    Logged-in users only; one generation at a time per user, plus a cooldown and a daily quota.
     """
+    _check_session_access(request.session_id, current_user, db)
+    security.begin_generation(current_user.id)
+    try:
+        return await _run_generation(request, background_tasks, db, current_user)
+    finally:
+        security.release_generation(current_user.id)
+
+
+async def _run_generation(request: GenerateRequest, background_tasks: BackgroundTasks, db: Session,
+                           current_user: models.User):
     _t0 = time.perf_counter()  # TIMING-TEMP
     _tlog(_t0, "request_received(deps resolved)")  # TIMING-TEMP
-    # ── 0. Prevent Request Spam (5-second cooldown) ───────────────────────────
-    current_time = time.time()
-    last_time = _request_timestamps.get(request.session_id, 0)
-    if current_time - last_time < 5:
-        raise HTTPException(status_code=429, detail="Please wait a few seconds before requesting another generation.")
-    _request_timestamps[request.session_id] = current_time
-
     # ── 1. Calculate total questions needed ───────────────────────────────────
     total_questions = sum(sec.count for sec in request.sections)
     if total_questions == 0:
@@ -54,7 +76,9 @@ async def generate_exam(request: GenerateRequest, background_tasks: BackgroundTa
     # produce a NEW set of questions on the same session, so handing back the cached exam
     # unchanged would defeat the point.
     if not request.force_regenerate:
-        existing_exam = db.query(models.Exam).filter(models.Exam.session_id == request.session_id).order_by(models.Exam.id.desc()).first()
+        existing_exam = (db.query(models.Exam)
+                         .filter(models.Exam.session_id == request.session_id, models.Exam.user_id == current_user.id)
+                         .order_by(models.Exam.id.desc()).first())
         if existing_exam and existing_exam.questions_data:
             try:
                 cached_sections = existing_exam.sections or []
@@ -74,6 +98,12 @@ async def generate_exam(request: GenerateRequest, background_tasks: BackgroundTa
                     }
             except Exception:
                 pass
+
+    # ── 2b. Daily quota — only real (paid) generations count, cache hits above don't ──
+    if max(security.generations_used_today(current_user.id),
+           _generations_today_in_db(db, current_user.id)) >= security.generation_daily_limit():
+        raise HTTPException(status_code=429, detail="Daily generation limit reached. Please try again tomorrow.")
+    security.count_generation(current_user.id)
 
     _tlog(_t0, "cache_check_done")  # TIMING-TEMP
     logging.warning(f"TIMING-TEMP cache | MISS (force_regenerate={request.force_regenerate}) session={request.session_id}")  # TIMING-TEMP
@@ -224,7 +254,7 @@ async def generate_exam(request: GenerateRequest, background_tasks: BackgroundTa
             long_marks = next((s.marks for s in request.sections if s.type.lower() == 'long'), 10)
             
             new_exam = models.Exam(
-                user_id=current_user.id if current_user else None,
+                user_id=current_user.id,
                 session_id=request.session_id,
                 title=request.exam_title,
                 subject=final_subject,
@@ -262,23 +292,24 @@ async def generate_exam(request: GenerateRequest, background_tasks: BackgroundTa
         raise
     except Exception as e:
         logging.error(f"Generation error: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=GENERIC_GENERATION_ERROR)
 
 @router.post("/exams/{exam_id}/regenerate")
 async def regenerate_similar_exam(exam_id: int, background_tasks: BackgroundTasks, ga_client_id: Optional[str] = None,
                                    db: Session = Depends(get_db),
-                                   current_user: models.User = Depends(get_current_user_optional)):
+                                   current_user: models.User = Depends(get_current_user)):
     """
     Practice mode: generates a fresh set of questions on the same source material/topic as an
     existing exam, explicitly steered away from repeating the original questions (see
     PromptTemplates.build_generation_prompt's avoid_questions block). Reuses the exact same
-    generation pipeline as POST /generate by calling generate_exam() directly, rather than
+    generation pipeline as POST /generate by calling _run_generation() directly, rather than
     duplicating any of its caching/parsing/validation/DB-save logic here — including its
     exam_generated GA4 event, via ga_client_id (a query param rather than a body field since this
     endpoint otherwise sends no request body at all — see api.js's regenerateExamApi()).
     """
-    original = db.query(models.Exam).filter(models.Exam.id == exam_id).first()
+    original = db.query(models.Exam).filter(models.Exam.id == exam_id, models.Exam.user_id == current_user.id).first()
     if not original:
+        # Same answer for "doesn't exist" and "belongs to someone else".
         raise HTTPException(status_code=404, detail="Exam not found.")
     if not original.questions_data:
         raise HTTPException(status_code=400, detail="This exam has no questions to base a practice set on.")
@@ -318,10 +349,14 @@ async def regenerate_similar_exam(exam_id: int, background_tasks: BackgroundTask
         ga_client_id=ga_client_id,
     )
 
-    return await generate_exam(practice_request, background_tasks, db, current_user)
+    security.begin_generation(current_user.id)
+    try:
+        return await _run_generation(practice_request, background_tasks, db, current_user)
+    finally:
+        security.release_generation(current_user.id)
 
 
-async def _mock_generation(request: GenerateRequest, context_text: str, db: Session, current_user: models.User = None,
+async def _mock_generation(request: GenerateRequest, context_text: str, db: Session, current_user: models.User,
                             background_tasks: BackgroundTasks = None):
     """Mock mode generation."""
     from services.llm_service import LLMService as _LLM
@@ -349,7 +384,7 @@ async def _mock_generation(request: GenerateRequest, context_text: str, db: Sess
         long_marks = next((s.marks for s in request.sections if s.type.lower() == 'long'), 10)
         
         new_exam = models.Exam(
-            user_id=current_user.id if current_user else None,
+            user_id=current_user.id,
             session_id=request.session_id,
             title=request.exam_title,
             subject=final_subject,

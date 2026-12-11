@@ -1,4 +1,5 @@
 import os
+import uuid
 from docx import Document
 from docx.shared import Pt, RGBColor
 from docx.enum.text import WD_ALIGN_PARAGRAPH
@@ -62,7 +63,9 @@ class ExportService:
         Subject folder name is capped at 30 chars to avoid Windows path length limits.
         """
         clean_subject = self._sanitize_filename(subject, max_len=30) or "General"
-        path = os.path.join(self.output_dir, clean_subject, format_type.upper())
+        # A fresh folder per export, so two users exporting "Physics_100Marks.pdf" at the same
+        # moment can never overwrite (or be handed) each other's file.
+        path = os.path.join(self.output_dir, clean_subject, format_type.upper(), uuid.uuid4().hex)
         os.makedirs(path, exist_ok=True)
         return path
 
