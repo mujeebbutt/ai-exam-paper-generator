@@ -27,6 +27,43 @@ MSG_UNAVAILABLE = "Generation temporarily unavailable. Please try again in a few
 MSG_NOT_AVAILABLE = "Generation is not available right now."
 
 RETRY_STATUS_CODES = (429, 503)
+
+# JSON shapes Gemini is asked to follow (response_schema). The prompts describe the same shapes.
+QUESTIONS_SCHEMA = {
+    "type": "ARRAY",
+    "items": {
+        "type": "OBJECT",
+        "properties": {
+            "type": {"type": "STRING"},
+            "question": {"type": "STRING"},
+            "options": {"type": "ARRAY", "items": {"type": "STRING"}},
+            "answer": {"type": "STRING"},
+            "marking_scheme": {"type": "STRING"},
+            "explanation": {"type": "STRING"},
+        },
+        "required": ["type", "question", "answer"],
+    },
+}
+GRADING_SCHEMA = {
+    "type": "OBJECT",
+    "properties": {
+        "content_score": {"type": "NUMBER"},
+        "max_score": {"type": "NUMBER"},
+        "rubric_criteria": {
+            "type": "ARRAY",
+            "items": {
+                "type": "OBJECT",
+                "properties": {"criterion": {"type": "STRING"}, "matched": {"type": "BOOLEAN"}, "note": {"type": "STRING"}},
+                "required": ["criterion", "matched"],
+            },
+        },
+        "feedback": {"type": "STRING"},
+        "missing": {"type": "STRING"},
+        "grammar_deduction": {"type": "NUMBER"},
+        "grammar_notes": {"type": "STRING"},
+    },
+    "required": ["content_score", "feedback", "missing"],
+}
 RETRY_DELAYS = (2, 4, 8)  # seconds, before jitter
 
 
@@ -71,7 +108,8 @@ class LLMService:
         self.client = genai.Client(api_key=self.api_key)
         logging.info(f"LLMService using google-genai, model {self.model_name}")
 
-    async def generate_response(self, prompt: str, system_prompt: str = "", images: List = None) -> str:
+    async def generate_response(self, prompt: str, system_prompt: str = "", images: List = None,
+                                response_schema: dict = None) -> str:
         """
         Sends a prompt to Gemini (async client — never blocks the event loop) or returns mock data
         if mock mode is on. Retries 429 and 503 with backoff. On failure returns a JSON string
@@ -90,7 +128,8 @@ class LLMService:
             if images:
                 # Encoding page images is CPU-bound: keep it off the event loop.
                 parts.extend(await asyncio.to_thread(lambda: [_image_to_part(img) for img in images]))
-            config = genai_types.GenerateContentConfig(response_mime_type="application/json")
+            config = genai_types.GenerateContentConfig(response_mime_type="application/json",
+                                                        **({"response_schema": response_schema} if response_schema else {}))
 
             for attempt in range(len(RETRY_DELAYS) + 1):
                 try:
@@ -263,18 +302,37 @@ class LLMService:
             
         return json.dumps(mock_questions)
 
+    @staticmethod
+    def _strip_fences(text: str) -> str:
+        """Removes ```json fences (any case, closed or not) and any prose around the JSON."""
+        t = (text or "").strip()
+        m = re.search(r"```[a-zA-Z]*\s*(.*?)\s*```", t, re.DOTALL)
+        if m:
+            t = m.group(1).strip()
+        else:
+            t = re.sub(r"^```[a-zA-Z]*\s*", "", t)  # opening fence with no closing one (cut-off reply)
+            t = re.sub(r"\s*```$", "", t).strip()
+        try:
+            json.loads(t)
+            return t
+        except Exception:
+            pass
+        # Prose before/after the JSON: take from the first { or [ to the last } or ].
+        starts = [i for i in (t.find("{"), t.find("[")) if i != -1]
+        if starts:
+            start = min(starts)
+            end = max(t.rfind("}"), t.rfind("]"))
+            if end > start:
+                return t[start:end + 1]
+        return t
+
     def parse_json_response(self, response_text: str, raw: bool = False) -> list:
         """
         Parses the JSON response from Gemini with robustness.
         If raw=True, returns the cleaned JSON string (for dict responses like concept extraction).
         """
         try:
-            cleaned_text = response_text.strip()
-            if "```json" in cleaned_text:
-                cleaned_text = re.search(r'```json\s*(.*?)\s*```', cleaned_text, re.DOTALL).group(1)
-            elif "```" in cleaned_text:
-                cleaned_text = re.search(r'```\s*(.*?)\s*```', cleaned_text, re.DOTALL).group(1)
-            
+            cleaned_text = LLMService._strip_fences(response_text)
             if raw:
                 return cleaned_text  # Caller handles json.loads() themselves
 

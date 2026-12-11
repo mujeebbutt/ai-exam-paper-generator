@@ -231,12 +231,12 @@ def test_grading_runs_in_parallel_but_never_more_than_three(client, teacher, stu
     active = {"now": 0, "max": 0}
     orig = stub_llm.generate_response
 
-    async def counting(prompt, system_prompt="", images=None):
+    async def counting(prompt, system_prompt="", images=None, response_schema=None):
         active["now"] += 1
         active["max"] = max(active["max"], active["now"])
         try:
             await asyncio.sleep(0.15)
-            return await orig(prompt, system_prompt, images)
+            return await orig(prompt, system_prompt, images, response_schema)
         finally:
             active["now"] -= 1
     stub_llm.generate_response = counting
@@ -249,3 +249,63 @@ def test_grading_runs_in_parallel_but_never_more_than_three(client, teacher, stu
     assert r.status_code == 200, r.text
     assert active["max"] == 3
     assert elapsed < 8 * 0.15  # would take 1.2s+ if sequential
+
+
+# ------------------------------------------------------------------ JSON replies
+
+def test_schema_is_sent_to_gemini(monkeypatch):
+    seen = {}
+    svc = _svc(monkeypatch, [])
+
+    async def capture(model, contents, config):
+        seen["config"] = config
+        return _Resp()
+    svc.client.aio.models.generate_content = capture
+    asyncio.run(svc.generate_response("hi", response_schema=llm_mod.GRADING_SCHEMA))
+    assert seen["config"].response_mime_type == "application/json"
+    assert seen["config"].response_schema is not None
+
+
+@pytest.mark.parametrize("reply", [
+    '```json\n{"content_score": 2, "feedback": "f", "missing": ""}\n```',
+    '```JSON\n{"content_score": 2, "feedback": "f", "missing": ""}\n```',
+    '```\n{"content_score": 2, "feedback": "f", "missing": ""}',          # closing fence cut off
+    'Here is the grade:\n{"content_score": 2, "feedback": "f", "missing": ""}\nHope this helps!',
+])
+def test_parser_strips_fences_and_prose(reply):
+    svc = LLMService.__new__(LLMService)
+    assert json.loads(svc.parse_json_response(reply, raw=True))["content_score"] == 2
+
+
+def test_questions_parse_from_fenced_reply():
+    svc = LLMService.__new__(LLMService)
+    out = svc.parse_json_response('```json\n[{"type":"mcq","question":"q","answer":"A"}]\n```')
+    assert out and out[0]["type"] == "mcq"
+
+
+def test_unparseable_grading_reply_goes_to_manual_review(stub_llm):
+    from services.grading_service import GradingService
+    g = GradingService()
+    g.llm_service = stub_llm
+    orig = stub_llm.generate_response
+
+    async def garbage(prompt, system_prompt="", images=None, response_schema=None):
+        return "Sorry, I cannot grade this. {not json"
+    stub_llm.generate_response = garbage
+    try:
+        res = asyncio.run(g.grade_answer("Q?", "model", "student answer", 4))
+    finally:
+        stub_llm.generate_response = orig
+    assert res["needs_manual_review"] is True and res["score"] is None
+    assert "manual review" in res["error"].lower()
+
+
+def test_generate_and_grade_ask_for_a_schema(client, teacher, student, make_exam, stub_llm):
+    from test_scoring_and_access import _start, _short_qid
+    stub_llm.schemas.clear()
+    exam_id = make_exam(teacher)
+    att = _start(client, student, exam_id)
+    client.post(f"/api/attempts/{att['attempt_id']}/submit",
+                json={"answers": [{"question_id": _short_qid(att), "response": "mass attracts mass"}]}, headers=student["headers"])
+    assert client.post(f"/api/attempts/{att['attempt_id']}/grade", json={}, headers=student["headers"]).status_code == 200
+    assert llm_mod.GRADING_SCHEMA in stub_llm.schemas

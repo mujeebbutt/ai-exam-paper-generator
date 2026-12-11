@@ -43,10 +43,12 @@ class StubLLM:
     def __init__(self):
         self.mcq_answer = "A"   # what the "model" writes in an MCQ's answer field
         self.prompts = []
+        self.schemas = []
         self.delay = 0.0
         self.grade_content_score = 3
 
-    async def generate_response(self, prompt, system_prompt="", images=None):
+    async def generate_response(self, prompt, system_prompt="", images=None, response_schema=None):
+        self.schemas.append(response_schema)
         self.prompts.append(prompt)
         if self.delay:
             await asyncio.sleep(self.delay)

@@ -4,7 +4,7 @@ from routers.upload import session_owner_id
 from services import security
 from models.schemas import GenerateRequest, SectionConfig, BrandingInfo, StudentInfo
 from services.vector_store import VectorStore
-from services.llm_service import LLMService
+from services.llm_service import LLMService, QUESTIONS_SCHEMA
 from services.ocr_service import OCRService
 from services.validator import Validator
 from services.deduplicator import Deduplicator
@@ -176,7 +176,8 @@ async def _run_generation(request: GenerateRequest, background_tasks: Background
         response_json = await llm_service.generate_response(
             gen_prompt,
             PromptTemplates.SYSTEM_PROMPT,
-            images=images if images else None
+            images=images if images else None,
+            response_schema=QUESTIONS_SCHEMA,
         )
         _tlog(_t0, f"llm_call_END resp_chars={len(response_json) if isinstance(response_json, str) else -1}")  # TIMING-TEMP
 
