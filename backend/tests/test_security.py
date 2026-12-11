@@ -114,7 +114,7 @@ def test_upload_path_traversal_is_neutralised(client, teacher, pdf_bytes):
         assert not os.path.exists(escape_target), "upload wrote outside its session folder"
         assert r.status_code == 200, r.text
         session_dir = os.path.join(_upload_dir(), r.json()["session_id"])
-        saved = os.listdir(session_dir)
+        saved = [f for f in os.listdir(session_dir) if not f.startswith(".")]  # .owner is the server's own marker
         assert len(saved) == 1
         assert saved[0].endswith(".pdf") and ".." not in saved[0] and "pwned" not in saved[0]
         uuid.UUID(saved[0][:-4])  # server-made uuid name

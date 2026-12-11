@@ -38,6 +38,8 @@ from services.llm_service import LLMService  # noqa: E402
 
 class StubLLM:
     """Stands in for Gemini. Records every prompt it receives."""
+    mock_mode = False  # generate.py checks this to decide whether to bypass the prompt pipeline
+
     def __init__(self):
         self.prompts = []
         self.delay = 0.0
