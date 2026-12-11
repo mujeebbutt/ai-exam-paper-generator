@@ -11,6 +11,7 @@ from services.deduplicator import Deduplicator
 from services.bloom_classifier import BloomClassifier
 from services.analytics_service import AnalyticsService
 from utils.prompt_templates import PromptTemplates
+from utils import mcq
 from db.database import get_db
 from db import models
 from sqlalchemy.orm import Session
@@ -236,6 +237,8 @@ async def _run_generation(request: GenerateRequest, background_tasks: Background
             
             # Format and add to final
             for q in selected:
+                if q_type == "mcq":  # stored format is always the option letter, e.g. "B"
+                    q["answer"] = mcq.normalize_answer(q.get("answer"), q.get("options"))
                 q["difficulty"] = request.difficulty
                 q["bloom_level"] = BloomClassifier.classify(q.get("question", ""), request.difficulty)
                 final_questions.append(q)
@@ -274,8 +277,10 @@ async def _run_generation(request: GenerateRequest, background_tasks: Background
             db.refresh(new_exam)
             new_exam_id = new_exam.id
         except Exception as e:
-            logging.error(f"Database save error: {e}")
-            new_exam_id = None
+            # Never hand back an exam with no id: the client couldn't take, export or find it.
+            db.rollback()
+            logging.error(f"Database save error: {e}", exc_info=True)
+            raise HTTPException(status_code=500, detail="The exam was generated but could not be saved. Please try again.")
 
         _tlog(_t0, "db_save_done -> returning")  # TIMING-TEMP
         background_tasks.add_task(AnalyticsService.send_event, request.ga_client_id,
@@ -371,6 +376,8 @@ async def _mock_generation(request: GenerateRequest, context_text: str, db: Sess
     for s in request.sections:
         type_qs = [q for q in questions if q.get("type", "").lower() == s.type.lower()][:s.count]
         for q in type_qs:
+            if (q.get("type") or "").lower() == "mcq":
+                q["answer"] = mcq.normalize_answer(q.get("answer"), q.get("options"))
             q["difficulty"] = request.difficulty
             q["bloom_level"] = BloomClassifier.classify(q.get("question", ""), request.difficulty)
             final_questions.append(q)
@@ -404,8 +411,9 @@ async def _mock_generation(request: GenerateRequest, context_text: str, db: Sess
         db.refresh(new_exam)
         new_exam_id = new_exam.id
     except Exception as e:
-        logging.error(f"Mock DB save error: {e}")
-        new_exam_id = None
+        db.rollback()
+        logging.error(f"Mock DB save error: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail="The exam was generated but could not be saved. Please try again.")
 
     if background_tasks is not None:
         background_tasks.add_task(AnalyticsService.send_event, request.ga_client_id,

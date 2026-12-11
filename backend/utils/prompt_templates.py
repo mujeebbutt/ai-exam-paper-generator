@@ -51,6 +51,7 @@ class PromptTemplates:
     4. MCQ QUALITY: MCQs must be scenario, comparison, or application-based. Avoid simple recall questions.
     5. GROUNDING: If the content is insufficient for the requested counts, return ONLY: "INSUFFICIENT CONTENT".
     6. NO PLACEHOLDERS: Strictly forbid phrases like 'Sample Question', 'Question 1', 'Mock MCQ'.
+    7. MCQ ANSWER FORMAT: the "answer" of an MCQ must be ONLY the single capital letter of the correct option ("A", "B", "C" or "D") — never the option text, never "B)" or "Option B".
     
     Response Format: 
     Respond with a SINGLE JSON list containing all question objects in order.

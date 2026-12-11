@@ -11,6 +11,8 @@ from routers.auth import get_current_user
 
 router = APIRouter()
 
+EXAM_HAS_ATTEMPTS_MSG = "This exam can't be deleted because students have already attempted it. Deleting it would erase their results."
+
 
 @router.get("/questions", response_model=List[schemas.Question])
 def get_questions(skip: int = 0, limit: int = 100, db: Session = Depends(get_db),
@@ -65,11 +67,26 @@ def delete_exam(exam_ref: str, db: Session = Depends(get_db),
         raise HTTPException(status_code=404, detail="Exam not found.")
 
     exam_id = exam.id
+    # Checked explicitly (not left to the database's foreign key) so SQLite and Postgres behave the same.
+    if db.query(models.StudentAttempt.id).filter(models.StudentAttempt.exam_id == exam_id).first():
+        raise HTTPException(status_code=409, detail=EXAM_HAS_ATTEMPTS_MSG)
     try:
         db.delete(exam)
         db.commit()
     except IntegrityError:
         db.rollback()
-        raise HTTPException(status_code=409, detail="This exam already has student attempts and cannot be deleted.")
+        raise HTTPException(status_code=409, detail=EXAM_HAS_ATTEMPTS_MSG)
     logging.info(f"Exam {exam_id} deleted by user {current_user.id}.")
     return {"message": "Exam deleted"}
+
+
+@router.put("/exams/{exam_id}/practice-mode", response_model=schemas.PracticeModeOut)
+def set_practice_mode(exam_id: int, body: schemas.PracticeModeIn, db: Session = Depends(get_db),
+                      current_user: models.User = Depends(get_current_user)):
+    """Owner switch: off (default) = each student gets one attempt; on = unlimited attempts."""
+    exam = db.query(models.Exam).filter(models.Exam.id == exam_id, models.Exam.user_id == current_user.id).first()
+    if not exam:
+        raise HTTPException(status_code=404, detail="Exam not found.")
+    exam.practice_mode = body.practice_mode
+    db.commit()
+    return schemas.PracticeModeOut(exam_id=exam.id, practice_mode=exam.practice_mode)

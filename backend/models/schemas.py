@@ -128,6 +128,8 @@ class ExamCreate(ExamBase):
 class Exam(ExamBase):
     id: int
     user_id: Optional[int] = None
+    share_code: Optional[str] = None   # only ever listed to the exam's owner (GET /exams is per-user)
+    practice_mode: bool = False
     created_at: datetime
     class Config:
         from_attributes = True
@@ -168,6 +170,7 @@ class AttemptStartRequest(BaseModel):
     """student_id is deliberately NOT accepted any more: the server takes it from the logged-in
     user. (An old client that still sends it just has the field ignored.)"""
     exam_id: int = Field(ge=1)
+    share_code: Optional[str] = Field(None, max_length=64)  # required unless the caller owns the exam
 
 class AttemptQuestionOut(BaseModel):
     """Question shape shown to a student while taking the exam — no answer key fields."""
@@ -446,3 +449,11 @@ class ExportRequest(BaseModel):
         if len(json.dumps(v, default=str)) > 1_000_000:
             raise ValueError("questions payload is too large")
         return v
+
+
+class PracticeModeIn(BaseModel):
+    practice_mode: bool
+
+class PracticeModeOut(BaseModel):
+    exam_id: int
+    practice_mode: bool

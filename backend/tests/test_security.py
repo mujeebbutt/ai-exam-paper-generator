@@ -7,7 +7,7 @@ import uuid
 
 import pytest
 
-from conftest import BACKEND_DIR
+from conftest import BACKEND_DIR, code_for
 from db import models
 
 
@@ -45,7 +45,7 @@ def test_delete_requires_ownership_and_exact_id(client, teacher, teacher2, make_
 
 def test_cannot_read_another_users_attempt(client, teacher, student, student2, make_exam):
     exam_id = make_exam(teacher)
-    started = client.post("/api/attempts/start", json={"exam_id": exam_id, "student_id": student["email"]},
+    started = client.post("/api/attempts/start", json={"exam_id": exam_id, "share_code": code_for(exam_id), "student_id": student["email"]},
                           headers=student["headers"])
     assert started.status_code == 200, started.text
     attempt_id = started.json()["attempt_id"]
@@ -57,7 +57,7 @@ def test_cannot_read_another_users_attempt(client, teacher, student, student2, m
 
 def test_student_id_comes_from_login_not_body(client, teacher, student, student2, make_exam):
     exam_id = make_exam(teacher)
-    r = client.post("/api/attempts/start", json={"exam_id": exam_id, "student_id": student2["email"]},
+    r = client.post("/api/attempts/start", json={"exam_id": exam_id, "share_code": code_for(exam_id), "student_id": student2["email"]},
                     headers=student["headers"])
     assert r.status_code == 200
     detail = client.get(f"/api/attempts/{r.json()['attempt_id']}", headers=student["headers"]).json()
@@ -66,7 +66,7 @@ def test_student_id_comes_from_login_not_body(client, teacher, student, student2
 
 def test_student_history_is_private(client, teacher, student, student2, make_exam):
     exam_id = make_exam(teacher)
-    client.post("/api/attempts/start", json={"exam_id": exam_id}, headers=student["headers"])
+    client.post("/api/attempts/start", json={"exam_id": exam_id, "share_code": code_for(exam_id)}, headers=student["headers"])
     url = f"/api/students/{student['email']}/attempts"
     assert client.get(url).status_code == 401
     assert client.get(url, headers=student2["headers"]).status_code == 403
@@ -228,7 +228,7 @@ def test_export_and_attempt_schemas_are_bounded(client, teacher, student, make_e
     bad = {"session_id": str(uuid.uuid4()), "format": "pdf", "questions": [], "total_marks": -5}
     assert client.post("/api/export", headers=h, json=bad).status_code == 422
     exam_id = make_exam(teacher)
-    att = client.post("/api/attempts/start", json={"exam_id": exam_id}, headers=student["headers"]).json()
+    att = client.post("/api/attempts/start", json={"exam_id": exam_id, "share_code": code_for(exam_id)}, headers=student["headers"]).json()
     r = client.post(f"/api/attempts/{att['attempt_id']}/submit", headers=student["headers"],
                     json={"answers": [{"question_id": att["questions"][0]["id"], "response": "A", "time_spent_seconds": -3}]})
     assert r.status_code == 422
@@ -238,7 +238,7 @@ def test_export_and_attempt_schemas_are_bounded(client, teacher, student, make_e
 
 def test_ten_simultaneous_submits_only_one_wins(client, teacher, student, make_exam, db):
     exam_id = make_exam(teacher)
-    att = client.post("/api/attempts/start", json={"exam_id": exam_id, "student_id": student["email"]},
+    att = client.post("/api/attempts/start", json={"exam_id": exam_id, "share_code": code_for(exam_id), "student_id": student["email"]},
                       headers=student["headers"]).json()
     answers = [{"question_id": q["id"], "response": "A" if q["type"] == "mcq" else "mass attracts"} for q in att["questions"]]
     results, barrier = [], threading.Barrier(10)
@@ -266,7 +266,7 @@ def test_student_answers_have_unique_constraint():
 
 def test_grading_runs_once_and_regrade_needs_owner(client, teacher, student, make_exam, stub_llm):
     exam_id = make_exam(teacher)
-    att = client.post("/api/attempts/start", json={"exam_id": exam_id}, headers=student["headers"]).json()
+    att = client.post("/api/attempts/start", json={"exam_id": exam_id, "share_code": code_for(exam_id)}, headers=student["headers"]).json()
     answers = [{"question_id": q["id"], "response": "A" if q["type"] == "mcq" else "mass attracts mass"} for q in att["questions"]]
     assert client.post(f"/api/attempts/{att['attempt_id']}/submit", json={"answers": answers}, headers=student["headers"]).status_code == 200
     url = f"/api/attempts/{att['attempt_id']}/grade"

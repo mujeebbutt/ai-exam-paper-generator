@@ -1,6 +1,7 @@
 from fastapi import APIRouter, HTTPException, Depends, BackgroundTasks
 from sqlalchemy.orm import Session
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy import func
 from db.database import get_db
 from db import models
 from models.schemas import (
@@ -16,9 +17,11 @@ from services.topic_analytics_service import TopicAnalyticsService
 from services.integrity_service import IntegrityService
 from services.analytics_service import AnalyticsService
 from routers.auth import get_current_user
+from utils import mcq
 from datetime import datetime
 import logging
 import threading
+import secrets
 
 router = APIRouter()
 grading_service = GradingService()
@@ -31,6 +34,10 @@ _grading_lock = threading.Lock()
 
 def _owns_exam(user: models.User, exam: models.Exam) -> bool:
     return exam is not None and exam.user_id is not None and exam.user_id == user.id
+
+
+def _share_code_matches(exam: models.Exam, code) -> bool:
+    return bool(exam.share_code) and bool(code) and secrets.compare_digest(str(code), exam.share_code)
 
 
 def _is_attempt_student(user: models.User, attempt: models.StudentAttempt) -> bool:
@@ -63,26 +70,42 @@ def _attempt_detail(attempt: models.StudentAttempt) -> AttemptDetail:
     )
 
 
+def _cap_score(total: float, max_score) -> float:
+    """A score can never be negative or above the attempt's max_score."""
+    total = max(0.0, float(total or 0))
+    return min(total, float(max_score)) if max_score is not None else total
+
+
 def _check_mcq_correct(question: models.Question, response: str) -> bool:
-    if not response:
-        return False
-    correct = (question.answer or "").strip().upper()
-    resp = response.strip().upper()
-    if not correct:
-        return False
-    if resp == correct:
-        return True
-    # Tolerate a full option string ("A) Some text") being submitted instead of just the letter
-    return len(correct) <= 2 and resp[:1] == correct[:1]
+    """Compares option letters, not raw strings (see utils/mcq.py): "b", "B)", "(B)", "B) 4" and
+    the full option text all mean option B, while "Banana" does not."""
+    return mcq.is_correct(question.answer, response, question.options)
 
 
 def _build_answer_out(answer: models.StudentAnswer, question: models.Question, exam: models.Exam,
                        attempt_status: str) -> StudentAnswerOut:
-    # ideal_answer is the answer key — only ever include it once the attempt is fully graded.
-    # Guarded here (not just in the frontend) since this is the one function every attempts
-    # endpoint funnels through to build a response.
+    # The answer key (ideal_answer, and the "correct answer" in MCQ feedback) is only ever
+    # included once the attempt is fully graded. Guarded here (not just in the frontend) since
+    # this is the one function every attempts endpoint funnels through to build a response.
     is_graded = attempt_status == "graded"
-    ideal_answer = question.answer if (is_graded and question.type.lower() in ("short", "long")) else None
+    q_type = (question.type or "").lower()
+    ideal_answer = question.answer if (is_graded and q_type in ("short", "long")) else None
+
+    is_correct, ai_score, ai_feedback = answer.is_correct, answer.ai_score, answer.ai_feedback
+    if q_type == "mcq":
+        if not is_graded:
+            # Not graded yet: say nothing about right/wrong, so a half-finished flow (or a retake
+            # in practice mode) can't be used to probe for the correct option.
+            is_correct, ai_score, ai_feedback = None, None, None
+        else:
+            # Rebuilt from the question rather than read from storage: older rows saved the
+            # correct answer inside the stored feedback text.
+            letter = mcq.to_letter(question.answer, question.options)
+            shown = letter or (question.answer or "").strip()
+            ai_feedback = {
+                "feedback": "Correct." if answer.is_correct else f"Incorrect. Correct answer: {shown}.",
+                "missing": "" if answer.is_correct else "The correct option.",
+            }
 
     return StudentAnswerOut(
         id=answer.id,
@@ -91,9 +114,9 @@ def _build_answer_out(answer: models.StudentAnswer, question: models.Question, e
         question_type=question.type,
         marks=AttemptService.marks_for_question(exam, question),
         student_response=answer.student_response,
-        is_correct=answer.is_correct,
-        ai_score=answer.ai_score,
-        ai_feedback=answer.ai_feedback,
+        is_correct=is_correct,
+        ai_score=ai_score,
+        ai_feedback=ai_feedback,
         strictness_used=answer.strictness_used,
         grammar_check_enabled=answer.grammar_check_enabled,
         ideal_answer=ideal_answer,
@@ -104,23 +127,40 @@ def _build_answer_out(answer: models.StudentAnswer, question: models.Question, e
 def start_attempt(request: AttemptStartRequest, db: Session = Depends(get_db),
                   current_user: models.User = Depends(get_current_user)):
     exam = db.query(models.Exam).filter(models.Exam.id == request.exam_id).first()
-    if not exam:
-        raise HTTPException(status_code=404, detail="Exam not found.")
+    # Exam ids are sequential, so the id alone proves nothing: everyone but the owner must also
+    # present the exam's random share code. A missing exam gets the same 403 as a wrong code, so
+    # ids can't be probed.
+    if not exam or not (_owns_exam(current_user, exam) or _share_code_matches(exam, request.share_code)):
+        raise HTTPException(status_code=403, detail="This exam link is invalid or incomplete. Ask your teacher for a new student link.")
 
     if not exam.questions_data:
         raise HTTPException(status_code=400, detail="This exam has no questions to attempt.")
 
+    # One attempt per student per exam, unless the owner turned on practice mode. The owner
+    # taking their own exam is always practice. An attempt that was started but never submitted
+    # is resumed rather than counted (and covers a double-clicked "Begin Exam").
+    previous = (db.query(models.StudentAttempt)
+                .filter(models.StudentAttempt.exam_id == exam.id,
+                        func.lower(models.StudentAttempt.student_id) == (current_user.email or "").lower())
+                .order_by(models.StudentAttempt.id.desc()).all())
+    unfinished = next((a for a in previous if a.status == "in_progress"), None)
+    if not unfinished and previous and not exam.practice_mode and not _owns_exam(current_user, exam):
+        raise HTTPException(status_code=409, detail="You have already taken this exam. Only one attempt is allowed.")
+
     try:
         questions = AttemptService.get_or_create_exam_questions(db, exam)
 
-        attempt = models.StudentAttempt(
-            exam_id=exam.id,
-            # Always the logged-in user — never taken from the request.
-            student_id=current_user.email,
-            status="in_progress",
-            max_score=exam.total_marks,
-        )
-        db.add(attempt)
+        if unfinished:
+            attempt = unfinished
+        else:
+            attempt = models.StudentAttempt(
+                exam_id=exam.id,
+                # Always the logged-in user — never taken from the request.
+                student_id=current_user.email,
+                status="in_progress",
+                max_score=exam.total_marks,
+            )
+            db.add(attempt)
         db.commit()
         db.refresh(attempt)
 
@@ -185,13 +225,16 @@ def submit_attempt(attempt_id: int, request: AttemptSubmitRequest, db: Session =
         mcq_graded = 0
         pending_ai = 0
         mcq_score_total = 0.0
-        seen_questions = set()
 
+        # If a question appears more than once, only the LAST answer for it counts.
+        last_answer = {}
         for ans in request.answers:
+            last_answer[ans.question_id] = ans
+
+        for ans in last_answer.values():
             question = questions_by_id.get(ans.question_id)
-            if question is None or ans.question_id in seen_questions:
-                continue  # not part of this exam, or the same question sent twice
-            seen_questions.add(ans.question_id)
+            if question is None:
+                continue  # not part of this exam
 
             student_answer = models.StudentAnswer(
                 attempt_id=attempt.id,
@@ -205,8 +248,9 @@ def submit_attempt(attempt_id: int, request: AttemptSubmitRequest, db: Session =
                 marks = AttemptService.marks_for_question(exam, question)
                 student_answer.is_correct = is_correct
                 student_answer.ai_score = float(marks) if is_correct else 0.0
+                # Deliberately no "correct answer" text stored here — see _build_answer_out.
                 student_answer.ai_feedback = {
-                    "feedback": "Correct." if is_correct else f"Incorrect. Correct answer: {question.answer}.",
+                    "feedback": "Correct." if is_correct else "Incorrect.",
                     "missing": "" if is_correct else "The correct option.",
                 }
                 mcq_graded += 1
@@ -218,11 +262,11 @@ def submit_attempt(attempt_id: int, request: AttemptSubmitRequest, db: Session =
 
         attempt.status = "submitted"
         attempt.submitted_at = now
-        attempt.total_score = mcq_score_total  # subjective scores added once /grade runs
+        attempt.total_score = _cap_score(mcq_score_total, attempt.max_score)  # subjective scores added once /grade runs
 
         seconds_taken = (now - attempt.started_at).total_seconds()
         attempt.flagged_fast_submission = AttemptService.is_fast_submission(
-            exam, len(request.answers), seconds_taken
+            exam, len(last_answer), seconds_taken
         )
 
         db.commit()
@@ -332,7 +376,7 @@ async def grade_attempt(attempt_id: int, request: AttemptGradeRequest, backgroun
         # the running total rather than counted as zero.
         db.flush()
         all_answers = attempt.answers
-        attempt.total_score = sum(a.ai_score for a in all_answers if a.ai_score is not None)
+        attempt.total_score = _cap_score(sum(a.ai_score for a in all_answers if a.ai_score is not None), attempt.max_score)
         attempt.status = "graded"
         db.commit()
         db.refresh(attempt)

@@ -41,6 +41,7 @@ class StubLLM:
     mock_mode = False  # generate.py checks this to decide whether to bypass the prompt pipeline
 
     def __init__(self):
+        self.mcq_answer = "A"   # what the "model" writes in an MCQ's answer field
         self.prompts = []
         self.delay = 0.0
         self.grade_content_score = 3
@@ -57,7 +58,7 @@ class StubLLM:
             for _ in range(int(n)):
                 u = uuid.uuid4().hex
                 q = {"type": t, "question": f"Evaluate alpha{u[:6]} beta{u[6:12]} gamma{u[12:18]} delta{u[18:24]} epsilon{u[24:]} thoroughly",
-                     "answer": "A" if t == "mcq" else "model answer text", "explanation": "because"}
+                     "answer": self.mcq_answer if t == "mcq" else "model answer text", "explanation": "because"}
                 if t == "mcq":
                     q["options"] = ["A) one", "B) two", "C) three", "D) four"]
                 out.append(q)
@@ -79,6 +80,7 @@ def stub_llm():
 def _reset(stub_llm):
     stub_llm.prompts.clear()
     stub_llm.delay = 0.0
+    stub_llm.mcq_answer = "A"
     # Reset any in-memory limiters the app keeps (names differ between old/new code).
     try:
         from services import security
@@ -166,3 +168,12 @@ def tiny_pdf(text="Photosynthesis converts light energy into chemical energy. " 
 @pytest.fixture()
 def pdf_bytes():
     return tiny_pdf()
+
+
+def code_for(exam_id: int) -> str:
+    """The exam's share code (what a student's link carries)."""
+    s = SessionLocal()
+    try:
+        return s.query(models.Exam).filter_by(id=exam_id).first().share_code
+    finally:
+        s.close()

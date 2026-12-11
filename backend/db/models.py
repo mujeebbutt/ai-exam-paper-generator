@@ -1,7 +1,14 @@
 from sqlalchemy import Column, Integer, String, Text, DateTime, ForeignKey, JSON, Boolean, Float, UniqueConstraint
 from sqlalchemy.orm import relationship
+from sqlalchemy.sql import expression
 from datetime import datetime
+import secrets
 from db.database import Base
+
+def new_share_code() -> str:
+    """Unguessable code a student needs (with the exam id) to start an attempt."""
+    return secrets.token_urlsafe(9)
+
 
 class User(Base):
     __tablename__ = "users"
@@ -66,6 +73,8 @@ class Exam(Base):
     branding = Column(JSON) # Store uni, dept, logo_path
     student_info = Column(JSON) # Store enabled, show_name, show_roll_no
     questions_data = Column(JSON) # List of question IDs or snapshot
+    share_code = Column(String, unique=True, index=True, nullable=True, default=new_share_code) # nullable only for the instant between ALTER TABLE and backfill (db/schema_upgrade.py)
+    practice_mode = Column(Boolean, nullable=False, default=False, server_default=expression.false()) # owner switch: allow students more than one attempt
     created_at = Column(DateTime, default=datetime.utcnow)
 
     owner = relationship("User", back_populates="exams")
