@@ -161,7 +161,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
         function show(valid, message) {
             const icon = valid ? 'check_circle' : 'error';
-            hint.innerHTML = `<span class="material-symbols-outlined" style="font-size:13px;">${icon}</span> ${message}`;
+            hint.innerHTML = `<span class="material-symbols-outlined" style="font-size:13px;">${icon}</span> ${escapeHtml(message)}`;
             hint.classList.remove('hidden', 'is-valid', 'is-invalid');
             hint.classList.add(valid ? 'is-valid' : 'is-invalid');
         }

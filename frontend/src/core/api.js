@@ -31,9 +31,8 @@ function getGaClientId() {
 }
 
 async function fetchExams() {
-    // Sends the auth token when logged in so the backend can scope this to "my own papers only"
-    // (the Library data-scoping rule — see routers/bank.py's get_exams). Anonymous calls still
-    // work and get the unfiltered list, matching the endpoint's other, non-Library callers.
+    // The backend requires login and returns only the caller's own papers (the Library
+    // data-scoping rule — see routers/bank.py's get_exams).
     const response = await fetch(`${API_BASE}/exams`, { headers: authHeaders() });
     if (!response.ok) throw new Error("Failed to fetch exams");
     return await response.json();
@@ -42,7 +41,7 @@ async function fetchExams() {
 async function uploadLogo(file) {
     const formData = new FormData();
     formData.append('file', file);
-    const response = await fetch(`${API_BASE}/upload-logo`, { method: 'POST', body: formData });
+    const response = await fetch(`${API_BASE}/upload-logo`, { method: 'POST', headers: authHeaders(), body: formData });
     if (!response.ok) throw new Error("Failed to upload logo");
     return await response.json();
 }
@@ -50,7 +49,7 @@ async function uploadLogo(file) {
 async function uploadFilesApi(files) {
     const formData = new FormData();
     files.forEach(file => formData.append('files', file));
-    const response = await fetch(`${API_BASE}/upload`, { method: 'POST', body: formData });
+    const response = await fetch(`${API_BASE}/upload`, { method: 'POST', headers: authHeaders(), body: formData });
     if (!response.ok) {
         const errorData = await response.json().catch(() => ({}));
         console.error("Upload Error Details:", errorData);
@@ -81,7 +80,7 @@ async function generateExamApi(payload) {
 async function exportExamApi(payload) {
     const response = await fetch(`${API_BASE}/export`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...authHeaders() },
         body: JSON.stringify(payload)
     });
     if (!response.ok) {
@@ -97,8 +96,9 @@ async function exportExamApi(payload) {
 async function startAttemptApi(examId, studentId) {
     const response = await fetch(`${API_BASE}/attempts/start`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ exam_id: examId, student_id: studentId })
+        headers: { 'Content-Type': 'application/json', ...authHeaders() },
+        // The server takes the student from the login token; studentId is no longer sent.
+        body: JSON.stringify({ exam_id: examId })
     });
     if (!response.ok) {
         const errorData = await response.json().catch(() => ({}));
@@ -110,7 +110,7 @@ async function startAttemptApi(examId, studentId) {
 async function submitAttemptApi(attemptId, answers) {
     const response = await fetch(`${API_BASE}/attempts/${attemptId}/submit`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...authHeaders() },
         body: JSON.stringify({ answers })
     });
     if (!response.ok) {
@@ -125,7 +125,7 @@ async function gradeAttemptApi(attemptId, strictness, grammarCheck) {
     // attribute back to this same visitor — see getGaClientId()'s comment above.
     const response = await fetch(`${API_BASE}/attempts/${attemptId}/grade`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...authHeaders() },
         body: JSON.stringify({ strictness, grammar_check: grammarCheck, ga_client_id: getGaClientId() })
     });
     if (!response.ok) {
@@ -136,7 +136,7 @@ async function gradeAttemptApi(attemptId, strictness, grammarCheck) {
 }
 
 async function getAttemptApi(attemptId) {
-    const response = await fetch(`${API_BASE}/attempts/${attemptId}`);
+    const response = await fetch(`${API_BASE}/attempts/${attemptId}`, { headers: authHeaders() });
     if (!response.ok) {
         const errorData = await response.json().catch(() => ({}));
         throw new Error(errorData.detail || "Failed to load attempt");
@@ -145,7 +145,7 @@ async function getAttemptApi(attemptId) {
 }
 
 async function getStudentAttemptsApi(studentId) {
-    const response = await fetch(`${API_BASE}/students/${encodeURIComponent(studentId)}/attempts`);
+    const response = await fetch(`${API_BASE}/students/${encodeURIComponent(studentId)}/attempts`, { headers: authHeaders() });
     if (!response.ok) {
         const errorData = await response.json().catch(() => ({}));
         throw new Error(errorData.detail || "Failed to load attempt history");
@@ -156,7 +156,7 @@ async function getStudentAttemptsApi(studentId) {
 // --- Phase 3: Retention & Practice API ---
 
 async function getWeakTopicsApi(studentId, threshold = 60) {
-    const response = await fetch(`${API_BASE}/students/${encodeURIComponent(studentId)}/weak-topics?threshold=${threshold}`);
+    const response = await fetch(`${API_BASE}/students/${encodeURIComponent(studentId)}/weak-topics?threshold=${threshold}`, { headers: authHeaders() });
     if (!response.ok) {
         const errorData = await response.json().catch(() => ({}));
         throw new Error(errorData.detail || "Failed to load weak-topic analysis");
@@ -185,7 +185,7 @@ async function regenerateExamApi(examId) {
 async function logIntegrityEventApi(attemptId, eventType) {
     const response = await fetch(`${API_BASE}/attempts/${attemptId}/integrity-events`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...authHeaders() },
         body: JSON.stringify({ event_type: eventType })
     });
     if (!response.ok) {
@@ -196,7 +196,7 @@ async function logIntegrityEventApi(attemptId, eventType) {
 }
 
 async function getExamIntegrityApi(examId) {
-    const response = await fetch(`${API_BASE}/exams/${examId}/attempts/integrity`);
+    const response = await fetch(`${API_BASE}/exams/${examId}/attempts/integrity`, { headers: authHeaders() });
     if (!response.ok) {
         const errorData = await response.json().catch(() => ({}));
         throw new Error(errorData.detail || "Failed to load integrity data");

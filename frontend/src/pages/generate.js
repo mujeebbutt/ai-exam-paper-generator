@@ -411,7 +411,7 @@ document.addEventListener('DOMContentLoaded', () => {
         
         fileList.innerHTML = files.map((file, index) => `
             <span class="px-3 py-1 bg-white/5 rounded-full text-[8px] font-black text-white/60 border border-white/5 flex items-center gap-1 group">
-                ${statusIndicator} ${file.name.length > 15 ? file.name.substring(0, 12) + '...' : file.name}
+                ${statusIndicator} ${escapeHtml(file.name.length > 15 ? file.name.substring(0, 12) + '...' : file.name)}
                 <span onclick="removeFile(${index})" 
                       class="cursor-pointer text-white/20 hover:text-rose-500 transition-colors ml-1 text-xs font-bold">
                     ×
@@ -578,7 +578,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 state.branding.logo_path = data.logo_url;
                 
                 if (logoPreview) {
-                    logoPreview.innerHTML = `<img src="${data.logo_url}" class="w-full h-full object-contain" />`;
+                    logoPreview.innerHTML = `<img src="${escapeHtml(data.logo_url)}" class="w-full h-full object-contain" />`;
                     logoPreview.classList.remove('border-dashed');
                 }
                 renderPreview(state);
@@ -667,7 +667,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
             const response = await fetch(`${API_BASE}/export`, {
                 method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
+                headers: { 'Content-Type': 'application/json', ...authHeaders() },
                 body: JSON.stringify({
                     session_id: state.sessionId,
                     format: format,
@@ -1061,7 +1061,7 @@ document.addEventListener('DOMContentLoaded', () => {
                         <div class="w-16 h-16 rounded-2xl bg-primary/10 border border-primary/20 flex items-center justify-center text-primary group-hover:scale-110 transition-transform">
                             <span class="material-symbols-outlined text-3xl">description</span>
                         </div>
-                        <button onclick="deleteExam('${exam.id || ''}', '${exam.session_id || ''}', event)" 
+                        <button onclick="deleteExam('${Number(exam.id) || ''}', '${/^[0-9a-f-]{36}$/i.test(exam.session_id || '') ? exam.session_id : ''}', event)" 
                                 class="p-3 rounded-xl bg-white/5 hover:bg-rose-500/20 text-white/20 hover:text-rose-500 transition-all border border-transparent hover:border-rose-500/30">
                             <span class="material-symbols-outlined text-sm">delete</span>
                         </button>
@@ -1069,8 +1069,8 @@ document.addEventListener('DOMContentLoaded', () => {
                     
                     <div class="space-y-4 flex-grow cursor-pointer" onclick="viewExam(${index})">
                         <div class="space-y-1">
-                            <span class="text-[9px] font-black uppercase tracking-widest text-primary">${exam.subject || 'Academic Paper'}</span>
-                            <h4 class="text-3xl font-black text-white group-hover:text-primary transition-colors line-clamp-2 leading-none">${exam.title || 'Untitled Assessment'}</h4>
+                            <span class="text-[9px] font-black uppercase tracking-widest text-primary">${escapeHtml(exam.subject || 'Academic Paper')}</span>
+                            <h4 class="text-3xl font-black text-white group-hover:text-primary transition-colors line-clamp-2 leading-none">${escapeHtml(exam.title || 'Untitled Assessment')}</h4>
                         </div>
                         
                         <div class="flex gap-4 pt-4 border-t border-white/5 text-white/30 text-[10px] font-black uppercase tracking-widest">
@@ -1094,7 +1094,7 @@ document.addEventListener('DOMContentLoaded', () => {
             console.error('Load vault error:', err);
             vaultList.innerHTML = `<div class="text-center py-20 text-rose-500/60 font-black">
                 <span class="material-symbols-outlined text-6xl block mb-4">error</span>
-                Sync Error: ${err.message}
+                Sync Error: ${escapeHtml(err.message)}
             </div>`;
         }
     }
@@ -1143,8 +1143,9 @@ document.addEventListener('DOMContentLoaded', () => {
                     throw new Error("No exam identifier provided");
                 }
                 
-                const response = await fetch(`${API_BASE}/exams/${targetId}`, { 
-                    method: 'DELETE' 
+                const response = await fetch(`${API_BASE}/exams/${encodeURIComponent(targetId)}`, { 
+                    method: 'DELETE',
+                    headers: authHeaders()
                 });
                 
                 if (!response.ok) {
@@ -1198,7 +1199,9 @@ document.addEventListener('DOMContentLoaded', () => {
 
     function renderAvatarMessage() {
         if (!aiMessage) return;
-        aiMessage.innerHTML = avatarState === 'error' ? avatarErrorMessage : AVATAR_TIPS[avatarTipIndex];
+        // AVATAR_TIPS are our own constants (they contain markup on purpose); an error message is
+        // arbitrary text (server errors, file names) and is escaped.
+        aiMessage.innerHTML = avatarState === 'error' ? escapeHtml(avatarErrorMessage) : AVATAR_TIPS[avatarTipIndex];
     }
 
     function startAvatarTipRotation() {
@@ -1223,7 +1226,7 @@ document.addEventListener('DOMContentLoaded', () => {
         avatarState = 'idle-tip';
         avatarErrorMessage = null;
         if (robotAvatar) robotAvatar.classList.remove('animate-wiggle');
-        aiMessage.innerHTML = msg;
+        aiMessage.innerHTML = escapeHtml(msg);
         clearTimeout(avatarTransientTimer);
         avatarTransientTimer = setTimeout(renderAvatarMessage, 5000);
     }

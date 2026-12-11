@@ -420,9 +420,9 @@ document.addEventListener('DOMContentLoaded', () => {
                         // here would never update and clicking would look like it did nothing.
                         return `
                         <label class="p-5 bg-white/5 border border-white/10 rounded-2xl text-white/70 text-base cursor-pointer transition-all hover:bg-white/10 has-[:checked]:bg-primary/20 has-[:checked]:border-primary has-[:checked]:text-white flex items-center gap-3">
-                            <input type="radio" name="q-${q.id}" value="${letter}" class="peer hidden" ${checked} onchange="window.recordAnswer(${q.id}, this.value)">
+                            <input type="radio" name="q-${q.id}" value="${escapeHtml(letter)}" class="peer hidden" ${checked} onchange="window.recordAnswer(${q.id}, this.value)">
                             <span class="w-5 h-5 rounded-full border-2 border-white/20 shrink-0 peer-checked:border-primary peer-checked:bg-primary transition-all"></span>
-                            <span>${opt}</span>
+                            <span>${escapeHtml(opt)}</span>
                         </label>`;
                     }).join('')}
                 </div>`;
@@ -432,7 +432,7 @@ document.addEventListener('DOMContentLoaded', () => {
         return `
             <textarea placeholder="Type your answer here..."
                 oninput="window.recordAnswer(${q.id}, this.value)"
-                class="w-full bg-white/5 border border-white/10 rounded-2xl px-5 py-4 text-white font-medium text-base outline-none focus:border-primary transition-all ${minHeight}">${currentValue}</textarea>`;
+                class="w-full bg-white/5 border border-white/10 rounded-2xl px-5 py-4 text-white font-medium text-base outline-none focus:border-primary transition-all ${minHeight}">${escapeHtml(currentValue)}</textarea>`;
     }
 
     function renderQuestionSection(title, questions, instruction, sectionLabel) {
@@ -451,7 +451,7 @@ document.addEventListener('DOMContentLoaded', () => {
                     <div class="flex justify-between items-start gap-4">
                         <div class="flex gap-4 flex-grow">
                             <span class="text-xl font-black text-white/20 tabular-nums">${qNum}.</span>
-                            <p class="question-text text-xl font-medium text-white/90 leading-relaxed flex-grow">${q.question}</p>
+                            <p class="question-text text-xl font-medium text-white/90 leading-relaxed flex-grow">${escapeHtml(q.question)}</p>
                         </div>
                         <span class="text-sm font-black text-white/40 tabular-nums shrink-0">[${q.marks}]</span>
                     </div>
@@ -484,7 +484,7 @@ document.addEventListener('DOMContentLoaded', () => {
             <div class="flex justify-center">
                 <div class="premium-glass rounded-[2rem] border border-white/5 px-8 py-6 max-w-3xl w-full space-y-5">
                     <div class="flex flex-wrap justify-center gap-3">
-                        <div class="px-4 py-2 bg-white/5 rounded-xl border border-white/5 text-[10px] font-black uppercase tracking-widest text-white/40">Time Left: <span id="attempt-timer" class="text-white tabular-nums">${attemptState.timerSecondsLeft != null ? formatTimer(attemptState.timerSecondsLeft) : attemptState.timeLimit}</span></div>
+                        <div class="px-4 py-2 bg-white/5 rounded-xl border border-white/5 text-[10px] font-black uppercase tracking-widest text-white/40">Time Left: <span id="attempt-timer" class="text-white tabular-nums">${attemptState.timerSecondsLeft != null ? formatTimer(attemptState.timerSecondsLeft) : escapeHtml(attemptState.timeLimit)}</span></div>
                         <div class="px-4 py-2 bg-white/5 rounded-xl border border-white/5 text-[10px] font-black uppercase tracking-widest text-white/40">Total Marks: <span class="text-white">${attemptState.totalMarks}</span></div>
                         <div class="px-4 py-2 bg-white/5 rounded-xl border border-white/5 text-[10px] font-black uppercase tracking-widest text-white/40">Questions: <span class="text-white">${attemptState.questions.length}</span></div>
                     </div>
@@ -656,8 +656,8 @@ document.addEventListener('DOMContentLoaded', () => {
                     <div class="flex items-start gap-3 p-3 rounded-xl border ${c.matched ? 'bg-emerald-500/10 border-emerald-500/20' : 'bg-red-500/10 border-red-500/20'}">
                         <span class="material-symbols-outlined text-base shrink-0 ${c.matched ? 'text-emerald-400' : 'text-red-400'}">${c.matched ? 'check_circle' : 'cancel'}</span>
                         <div class="flex-grow">
-                            <p class="text-sm text-white/80 font-bold">${c.criterion}</p>
-                            ${c.note ? `<p class="text-xs text-white/40 mt-0.5">${c.note}</p>` : ''}
+                            <p class="text-sm text-white/80 font-bold">${escapeHtml(c.criterion)}</p>
+                            ${c.note ? `<p class="text-xs text-white/40 mt-0.5">${escapeHtml(c.note)}</p>` : ''}
                         </div>
                     </div>
                 `).join('')}
@@ -691,11 +691,11 @@ document.addEventListener('DOMContentLoaded', () => {
                 <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
                     <div class="space-y-2">
                         <span class="text-[9px] font-black uppercase tracking-widest text-white/30">Your Answer</span>
-                        <div class="p-4 bg-white/5 rounded-xl border border-white/10 text-sm text-white/70">${answer.student_response || '(no response submitted)'}</div>
+                        <div class="p-4 bg-white/5 rounded-xl border border-white/10 text-sm text-white/70">${escapeHtml(answer.student_response || '(no response submitted)')}</div>
                     </div>
                     <div class="space-y-2">
                         <span class="text-[9px] font-black uppercase tracking-widest text-emerald-400">Model Answer</span>
-                        <div class="p-4 bg-emerald-500/5 rounded-xl border border-emerald-500/20 text-sm text-emerald-100">${answer.ideal_answer}</div>
+                        <div class="p-4 bg-emerald-500/5 rounded-xl border border-emerald-500/20 text-sm text-emerald-100">${escapeHtml(answer.ideal_answer)}</div>
                     </div>
                 </div>
             </div>`;
@@ -730,12 +730,12 @@ document.addEventListener('DOMContentLoaded', () => {
                 ${feedback.feedback ? `
                     <div class="p-5 bg-emerald-500/10 border border-emerald-500/20 rounded-2xl text-emerald-100 text-sm">
                         <span class="block text-[9px] font-black uppercase tracking-widest text-emerald-400 mb-1">What you got right</span>
-                        ${feedback.feedback}
+                        ${escapeHtml(feedback.feedback)}
                     </div>` : ''}
                 ${feedback.missing ? `
                     <div class="p-5 bg-amber-500/10 border border-amber-500/20 rounded-2xl text-amber-100 text-sm">
                         <span class="block text-[9px] font-black uppercase tracking-widest text-amber-400 mb-1">What was missing</span>
-                        ${feedback.missing}
+                        ${escapeHtml(feedback.missing)}
                     </div>` : ''}`;
         }
 
@@ -756,17 +756,17 @@ document.addEventListener('DOMContentLoaded', () => {
                         ${feedback.feedback ? `
                             <div class="p-5 bg-emerald-500/10 border border-emerald-500/20 rounded-2xl text-emerald-100 text-sm">
                                 <span class="block text-[9px] font-black uppercase tracking-widest text-emerald-400 mb-1">What you got right</span>
-                                ${feedback.feedback}
+                                ${escapeHtml(feedback.feedback)}
                             </div>` : ''}
                         ${feedback.missing ? `
                             <div class="p-5 bg-amber-500/10 border border-amber-500/20 rounded-2xl text-amber-100 text-sm">
                                 <span class="block text-[9px] font-black uppercase tracking-widest text-amber-400 mb-1">What was missing</span>
-                                ${feedback.missing}
+                                ${escapeHtml(feedback.missing)}
                             </div>` : ''}
                         ${grammarActive && feedback.grammar_notes ? `
                             <div class="p-5 bg-white/5 border border-white/10 rounded-2xl text-white/60 text-sm">
                                 <span class="block text-[9px] font-black uppercase tracking-widest text-white/40 mb-1">Grammar Notes</span>
-                                ${feedback.grammar_notes}
+                                ${escapeHtml(feedback.grammar_notes)}
                             </div>` : ''}
                         ${renderAnswerComparison(answer)}
                     </div>
@@ -778,7 +778,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 <div class="flex justify-between items-start gap-4">
                     <div class="flex gap-4 flex-grow">
                         <span class="text-xl font-black text-white/20 tabular-nums">${qNum}.</span>
-                        <p class="text-lg font-medium text-white/90 leading-relaxed flex-grow">${answer.question_text}</p>
+                        <p class="text-lg font-medium text-white/90 leading-relaxed flex-grow">${escapeHtml(answer.question_text)}</p>
                     </div>
                     <div class="text-right shrink-0">
                         <span class="text-2xl font-black text-primary tabular-nums">${scoreDisplay}</span>
@@ -787,12 +787,12 @@ document.addEventListener('DOMContentLoaded', () => {
                 </div>
                 ${statusBadge ? `<div>${statusBadge}</div>` : ''}
                 <div class="p-5 bg-white/5 border border-white/10 rounded-2xl text-white/70 text-sm italic">
-                    "${answer.student_response || '(no response submitted)'}"
+                    "${escapeHtml(answer.student_response || '(no response submitted)')}"
                 </div>
                 ${mcqFeedbackBoxes}
                 ${needsReview && feedback.error ? `
                     <div class="p-5 bg-red-500/10 border border-red-500/20 rounded-2xl text-red-200 text-xs">
-                        AI grading could not complete for this question (${feedback.error}). A teacher should review it manually.
+                        AI grading could not complete for this question (${escapeHtml(feedback.error)}). A teacher should review it manually.
                     </div>` : ''}
                 ${whyScoreSection}
             </div>`;

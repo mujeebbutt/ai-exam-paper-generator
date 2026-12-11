@@ -19,7 +19,7 @@ function renderFileList(files, status = 'done') {
             </span>
         </div>
         <div class="flex flex-col">
-            <span class="text-[11px] font-bold text-white/90 max-w-[150px] truncate">${file.name}</span>
+            <span class="text-[11px] font-bold text-white/90 max-w-[150px] truncate">${escapeHtml(file.name)}</span>
             <span class="text-[9px] font-medium text-white/40 uppercase tracking-tighter">${(file.size / 1024).toFixed(0)} KB</span>
         </div>
         <button type="button" onclick="removeFile(${index})" class="ml-2 w-6 h-6 flex items-center justify-center rounded-full bg-white/5 hover:bg-primary text-white/40 hover:text-white transition-all shadow-lg">
@@ -43,7 +43,7 @@ function renderQuestionBody(q, showCorrect = false) {
             return `
                     <div class="p-5 bg-white/5 border border-white/10 rounded-2xl text-white/70 text-base transition-all duration-500 ${isCorrect ? 'correct-highlight' : ''}">
                         <div class="flex justify-between items-center">
-                            <span>${opt}</span>
+                            <span>${escapeHtml(opt)}</span>
                             ${isCorrect ? `
                                 <span class="correct-label">
                                     <span class="material-symbols-outlined text-sm">check_circle</span> Correct
@@ -65,7 +65,7 @@ function renderQuestionBody(q, showCorrect = false) {
                     <span class="material-symbols-outlined text-emerald-400">verified</span>
                     <span class="text-[10px] font-black uppercase tracking-widest text-emerald-400">Correct Answer</span>
                 </div>
-                "${q.answer}"
+                "${escapeHtml(q.answer)}"
             </div>
         </div>
     `;
@@ -81,7 +81,7 @@ function renderPreview(state) {
 
     // Watermark
     if (state.branding.enable_watermark) {
-        html += `<div class="preview-watermark">${state.branding.watermark_text || 'CONFIDENTIAL'}</div>`;
+        html += `<div class="preview-watermark">${escapeHtml(state.branding.watermark_text || 'CONFIDENTIAL')}</div>`;
     }
 
     html += `<div class="preview-content-wrapper">`;
@@ -100,20 +100,20 @@ function renderPreview(state) {
         html += `
         <div class="text-center space-y-4 mb-20 border-b border-white/10 pb-10">
             <div class="flex justify-center mb-6">
-                ${state.branding.logo_preview ? `<img src="${state.branding.logo_preview}" class="h-24 object-contain">` : `
+                ${state.branding.logo_preview ? `<img src="${escapeHtml(state.branding.logo_preview)}" class="h-24 object-contain">` : `
                     <div class="w-20 h-20 rounded-2xl bg-primary/10 flex items-center justify-center text-primary">
                         <span class="material-symbols-outlined text-4xl">account_balance</span>
                     </div>
                 `}
             </div>
-            <h2 class="text-4xl font-black text-white uppercase tracking-tighter">${state.branding.exam_title || 'Professional Assessment'}</h2>
+            <h2 class="text-4xl font-black text-white uppercase tracking-tighter">${escapeHtml(state.branding.exam_title || 'Professional Assessment')}</h2>
             <div class="space-y-1">
-                <p class="text-xl font-bold text-white/60">${state.branding.uni || ''}</p>
-                <p class="text-sm font-medium text-white/40">${state.branding.dept || ''}</p>
+                <p class="text-xl font-bold text-white/60">${escapeHtml(state.branding.uni || '')}</p>
+                <p class="text-sm font-medium text-white/40">${escapeHtml(state.branding.dept || '')}</p>
             </div>
             <div class="flex flex-wrap justify-center gap-6 pt-4">
-                <div class="px-4 py-2 bg-white/5 rounded-xl border border-white/5 text-[10px] font-black uppercase tracking-widest text-white/40">Subject: <span class="text-white">${displaySubject}</span></div>
-                <div class="px-4 py-2 bg-white/5 rounded-xl border border-white/5 text-[10px] font-black uppercase tracking-widest text-white/40">Time: <span class="text-white">${state.timeLimit}</span></div>
+                <div class="px-4 py-2 bg-white/5 rounded-xl border border-white/5 text-[10px] font-black uppercase tracking-widest text-white/40">Subject: <span class="text-white">${escapeHtml(displaySubject)}</span></div>
+                <div class="px-4 py-2 bg-white/5 rounded-xl border border-white/5 text-[10px] font-black uppercase tracking-widest text-white/40">Time: <span class="text-white">${escapeHtml(state.timeLimit)}</span></div>
                 <div class="px-4 py-2 bg-white/5 rounded-xl border border-white/5 text-[10px] font-black uppercase tracking-widest text-white/40">Total Marks: <span class="text-white">${total}</span></div>
                 <div class="px-4 py-2 bg-white/5 rounded-xl border border-white/5 text-[10px] font-black uppercase tracking-widest text-white/40">Passing: <span class="text-white">${passing} (${state.passingPercent}%)</span></div>
             </div>
@@ -122,8 +122,8 @@ function renderPreview(state) {
         html += `
         <div class="text-center space-y-4 mb-10 border-b border-white/10 pb-10">
             <div class="flex flex-wrap justify-center gap-6 pt-4">
-                <div class="px-4 py-2 bg-white/5 rounded-xl border border-white/5 text-[10px] font-black uppercase tracking-widest text-white/40">Subject: <span class="text-white">${displaySubject}</span></div>
-                <div class="px-4 py-2 bg-white/5 rounded-xl border border-white/5 text-[10px] font-black uppercase tracking-widest text-white/40">Time: <span class="text-white">${state.timeLimit}</span></div>
+                <div class="px-4 py-2 bg-white/5 rounded-xl border border-white/5 text-[10px] font-black uppercase tracking-widest text-white/40">Subject: <span class="text-white">${escapeHtml(displaySubject)}</span></div>
+                <div class="px-4 py-2 bg-white/5 rounded-xl border border-white/5 text-[10px] font-black uppercase tracking-widest text-white/40">Time: <span class="text-white">${escapeHtml(state.timeLimit)}</span></div>
                 <div class="px-4 py-2 bg-white/5 rounded-xl border border-white/5 text-[10px] font-black uppercase tracking-widest text-white/40">Total Marks: <span class="text-white">${total}</span></div>
                 <div class="px-4 py-2 bg-white/5 rounded-xl border border-white/5 text-[10px] font-black uppercase tracking-widest text-white/40">Passing: <span class="text-white">${passing} (${state.passingPercent}%)</span></div>
             </div>
@@ -219,11 +219,11 @@ function renderPreview(state) {
                         <span class="text-xl font-black text-white/20 tabular-nums">${qIndex++}.</span>
                         <div class="space-y-4 flex-grow">
                             ${isEditing ? `
-                                <textarea id="edit-q-text" class="w-full bg-white/5 border border-white/10 rounded-xl p-4 text-white font-medium outline-none focus:border-primary min-h-[100px]">${q.question}</textarea>
-                                <textarea id="edit-q-answer" class="w-full bg-white/5 border border-white/10 rounded-xl p-4 text-white/60 text-sm italic outline-none focus:border-primary min-h-[80px]" placeholder="Correct Answer">${q.answer}</textarea>
+                                <textarea id="edit-q-text" class="w-full bg-white/5 border border-white/10 rounded-xl p-4 text-white font-medium outline-none focus:border-primary min-h-[100px]">${escapeHtml(q.question)}</textarea>
+                                <textarea id="edit-q-answer" class="w-full bg-white/5 border border-white/10 rounded-xl p-4 text-white/60 text-sm italic outline-none focus:border-primary min-h-[80px]" placeholder="Correct Answer">${escapeHtml(q.answer)}</textarea>
                             ` : `
-                                <p class="text-xl font-medium text-white/90 leading-relaxed">${q.question}</p>
-                                ${state.student_info.show_bloom_tags && q.bloom_level ? `<span class="inline-flex px-3 py-1 rounded-full bg-primary/10 border border-primary/20 text-[9px] font-black uppercase tracking-widest text-primary">${q.bloom_level}</span>` : ''}
+                                <p class="text-xl font-medium text-white/90 leading-relaxed">${escapeHtml(q.question)}</p>
+                                ${state.student_info.show_bloom_tags && q.bloom_level ? `<span class="inline-flex px-3 py-1 rounded-full bg-primary/10 border border-primary/20 text-[9px] font-black uppercase tracking-widest text-primary">${escapeHtml(q.bloom_level)}</span>` : ''}
                                 ${renderQuestionBody(q, state.showAnswers)}
                             `}
                         </div>
