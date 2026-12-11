@@ -1080,7 +1080,14 @@ document.addEventListener('DOMContentLoaded', () => {
                         </div>
                     </div>
                     
-                    <div class="mt-8 flex gap-3">
+                    <div class="mt-6 flex items-center justify-between" title="When on, students see the correct answers and explanations after submitting, and may retake the exam">
+                        <span class="text-[9px] font-black uppercase tracking-widest text-white/40">Practice mode</span>
+                        <label class="switch scale-50">
+                            <input type="checkbox" class="practice-mode-toggle" data-exam-id="${Number(exam.id) || ''}" ${exam.practice_mode ? 'checked' : ''} onchange="togglePracticeMode(${index}, this)">
+                            <span class="slider"></span>
+                        </label>
+                    </div>
+                    <div class="mt-4 flex gap-3">
                         <button onclick="viewExam(${index})" class="flex-grow py-4 rounded-2xl bg-white/5 hover:bg-white/10 border border-white/10 text-[9px] font-black uppercase tracking-widest text-white transition-all">
                             View Paper
                         </button>
@@ -1123,6 +1130,25 @@ document.addEventListener('DOMContentLoaded', () => {
         renderPreview(state);
         openPreview();
         showAIMessage(`📄 Loaded exam: ${exam.title || 'Untitled'}`);
+    };
+
+    // Owner's "Practice mode" switch. Saved on the server; the switch snaps back if the save fails.
+    window.togglePracticeMode = async (index, input) => {
+        const exam = state.currentExams[index];
+        if (!exam) return;
+        const wanted = input.checked;
+        input.disabled = true;
+        try {
+            const res = await setExamPracticeMode(exam.id, wanted);
+            exam.practice_mode = !!res.practice_mode;
+            input.checked = exam.practice_mode;
+            showAIMessage(exam.practice_mode ? '✅ Practice mode is on for this exam.' : '✅ Practice mode is off for this exam.');
+        } catch (err) {
+            input.checked = !wanted;
+            showAIError('❌ ' + err.message);
+        } finally {
+            input.disabled = false;
+        }
     };
 
     // Teacher's "Copy student link": site address + #take=<id>.<share code>. The code sits in the

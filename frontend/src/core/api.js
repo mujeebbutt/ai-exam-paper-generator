@@ -298,3 +298,16 @@ async function updateProfileApi(payload) {
     }
     return response.json();
 }
+
+async function setExamPracticeMode(examId, practiceMode) {
+    const response = await fetch(`${API_BASE}/exams/${encodeURIComponent(examId)}/practice-mode`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json', ...authHeaders() },
+        body: JSON.stringify({ practice_mode: !!practiceMode })
+    });
+    if (!response.ok) {
+        const errorData = await response.json().catch(() => ({}));
+        throw new Error(errorData.detail || "Could not change practice mode");
+    }
+    return response.json();
+}

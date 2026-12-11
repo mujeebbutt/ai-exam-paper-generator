@@ -429,6 +429,16 @@
                                         <input id="exam-title" type="text" placeholder="Exam Title" class="w-full bg-white/5 border border-white/10 rounded-xl px-5 py-4 text-xs font-bold text-white outline-none focus:border-primary transition-all">
                                         <input id="uni-name" type="text" placeholder="University" class="w-full bg-white/5 border border-white/10 rounded-xl px-5 py-4 text-xs font-bold text-white outline-none focus:border-primary transition-all">
                                         <input id="dept-name" type="text" placeholder="Dept" class="w-full bg-white/5 border border-white/10 rounded-xl px-5 py-4 text-xs font-bold text-white outline-none focus:border-primary transition-all">
+                                        <div class="flex items-center justify-between">
+                                            <span class="text-[10px] font-black uppercase tracking-[0.4em] text-white/40">Watermark</span>
+                                            <label class="switch scale-50">
+                                                <input type="checkbox" id="watermark-toggle">
+                                                <span class="slider"></span>
+                                            </label>
+                                        </div>
+                                        <div id="watermark-options" class="hidden">
+                                            <input id="watermark-text" type="text" value="CONFIDENTIAL" maxlength="40" placeholder="Watermark text" class="w-full bg-white/5 border border-white/10 rounded-xl px-5 py-4 text-xs font-bold text-white outline-none focus:border-primary transition-all">
+                                        </div>
                                     </div>
                                 </div>
                             </div>
