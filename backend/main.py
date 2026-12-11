@@ -54,6 +54,8 @@ logger = logging.getLogger(__name__)
 
 # Create DB tables
 Base.metadata.create_all(bind=engine)
+from db.schema_upgrade import upgrade_schema
+upgrade_schema(engine)  # adds columns create_all() can't add to existing tables
 
 
 async def _warm_up_vector_store():
