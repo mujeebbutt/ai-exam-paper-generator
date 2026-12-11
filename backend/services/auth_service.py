@@ -1,6 +1,7 @@
 import bcrypt
 import jwt
 import os
+import logging
 import requests
 from datetime import datetime, timedelta
 from typing import Optional
@@ -10,7 +11,15 @@ from google.auth.transport import requests as google_requests
 # Secret is read from the environment (same pattern as GEMINI_API_KEY in backend/.env) with a
 # dev-only fallback so the app still boots without extra setup — but a real deployment MUST set
 # JWT_SECRET_KEY, or every restart invalidates all sessions and the fallback is guessable.
-JWT_SECRET_KEY = os.getenv("JWT_SECRET_KEY", "dev-only-insecure-secret-set-JWT_SECRET_KEY-in-env")
+_DEFAULT_JWT_SECRET = "dev-only-insecure-secret-set-JWT_SECRET_KEY-in-env"
+JWT_SECRET_KEY = os.getenv("JWT_SECRET_KEY") or _DEFAULT_JWT_SECRET
+# Refuse to run in production with a guessable signing key: anyone could forge a token for any
+# user. This runs at import time, so the app never starts serving in that state.
+if os.getenv("ENVIRONMENT", "development").lower() == "production" and JWT_SECRET_KEY == _DEFAULT_JWT_SECRET:
+    raise RuntimeError(
+        "ENVIRONMENT=production but JWT_SECRET_KEY is missing or still the default. "
+        "Set JWT_SECRET_KEY to a long random value (e.g. `python -c \"import secrets; print(secrets.token_urlsafe(48))\"`)."
+    )
 JWT_ALGORITHM = "HS256"
 JWT_EXPIRES_HOURS = 24 * 7  # 7 days
 
@@ -84,7 +93,7 @@ class AuthService:
             # verification should always just mean "reject the sign-in", never a 500. Logged
             # (not returned to the client) purely so a real rejection reason shows up in Railway's
             # deploy logs instead of every failure looking identical from the outside.
-            print(f"Google ID token verification failed: {e}")
+            logging.warning(f"Google ID token verification failed: {e}")
             return None
 
     @staticmethod
@@ -112,5 +121,5 @@ class AuthService:
         except Exception as e:
             # Same rationale as verify_google_id_token()'s catch-all: never a 500, just a
             # rejected sign-in, with the real reason logged server-side for debugging.
-            print(f"Google auth code exchange failed: {e}")
+            logging.warning(f"Google auth code exchange failed: {e}")
             return None

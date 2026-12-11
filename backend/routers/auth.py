@@ -1,4 +1,4 @@
-from fastapi import APIRouter, HTTPException, Depends, Header
+from fastapi import APIRouter, HTTPException, Depends, Header, Request
 from sqlalchemy.orm import Session
 from db.database import get_db
 from db import models
@@ -7,6 +7,7 @@ from models.schemas import (
     GoogleAuthRequest, GoogleAuthCodeRequest, OwnedExamOut, ProfileUpdateRequest,
 )
 from services.auth_service import AuthService
+from services import security
 from typing import Optional, List
 from datetime import datetime
 
@@ -88,12 +89,19 @@ def register(request: RegisterRequest, db: Session = Depends(get_db)):
 
 
 @router.post("/auth/login", response_model=TokenResponse)
-def login(request: LoginRequest, db: Session = Depends(get_db)):
-    user = db.query(models.User).filter(models.User.email == request.email.lower()).first()
+def login(request: LoginRequest, http_request: Request, db: Session = Depends(get_db)):
+    email = request.email.lower()
+    # Behind nginx run uvicorn with --proxy-headers --forwarded-allow-ips=127.0.0.1 so this is
+    # the real client address and not nginx's.
+    ip = http_request.client.host if http_request.client else "unknown"
+    security.check_login_allowed(ip, email)
+    user = db.query(models.User).filter(models.User.email == email).first()
     if not user or not AuthService.verify_password(request.password, user.hashed_password):
+        security.record_login_failure(ip, email)
         # Deliberately the same message for "no such user" and "wrong password" — don't
         # reveal which one it was.
         raise HTTPException(status_code=401, detail="Incorrect email or password.")
+    security.record_login_success(email)
 
     token = AuthService.create_access_token(user.id)
     return TokenResponse(access_token=token, user=user)
@@ -133,11 +141,16 @@ def google_auth(request: GoogleAuthRequest, db: Session = Depends(get_db)):
     google_uid = claims.get("sub")
     email = (claims.get("email") or "").lower()
 
+    if not google_uid:
+        raise HTTPException(status_code=401, detail="Invalid Google sign-in token.")
+
     user = db.query(models.User).filter(models.User.google_uid == google_uid).first()
     if not user and email:
-        # Not seen this Google UID before — but if an email/password account already exists
-        # under the same (Google-verified) address, link it instead of erroring or duplicating,
-        # same dedupe-on-email principle register() already applies.
+        # Not seen this Google UID before. Only trust the email — to link to an existing
+        # password account, or to create one — when Google says it is verified. Otherwise
+        # anyone could claim somebody else's address on a Google account they control.
+        if claims.get("email_verified") not in (True, "true"):
+            raise HTTPException(status_code=403, detail="Your Google email address is not verified, so it cannot be used to sign in.")
         user = db.query(models.User).filter(models.User.email == email).first()
 
     if user:
@@ -167,7 +180,7 @@ def google_auth(request: GoogleAuthRequest, db: Session = Depends(get_db)):
     # this function already queried by this exact email and would have returned it above if so.
 
     user = models.User(
-        full_name=(claims.get("name") or email.split("@")[0]).strip(),
+        full_name=(claims.get("name") or email.split("@")[0]).replace("<", "").replace(">", "").strip()[:100] or "User",
         email=email,
         hashed_password=None,  # Google-auth-only account, no local password
         role=role,
